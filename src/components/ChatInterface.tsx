@@ -57,7 +57,7 @@ export function ChatInterface() {
   const {
     messages, loading, txLoading, send, stop, confirm, cancel, signAndSend, addBotMessage, bottomRef,
     pinVerifyOpen, closePinVerify, onPinVerified, activeSendReference,
-    receiptSendId, closeReceipt,
+    receiptSendId, receiptSendInit, closeReceipt,
     activeWithdrawalReference, receiptWithdrawalId, closeWithdrawalReceipt,
     activeCrossChainSendReference, receiptCrossChainSendId, closeCrossChainSendReceipt,
     activeInternalTransferReference,
@@ -398,7 +398,7 @@ export function ChatInterface() {
       )}
 
       {receiptSendId && wallet && (
-        <ReceiptModal sendId={receiptSendId} wallet={wallet} onClose={closeReceipt} />
+        <ReceiptModal sendId={receiptSendId} initialSend={receiptSendInit} wallet={wallet} onClose={closeReceipt} />
       )}
 
       {receiptWithdrawalId && wallet && (

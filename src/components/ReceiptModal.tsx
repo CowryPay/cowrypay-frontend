@@ -45,12 +45,20 @@ function initials(name: string): string {
 
 type Props = {
   sendId: string;
+  /**
+   * The Send that opening this modal already came back with (e.g. the
+   * confirm response) — for Nomba, the backend awaits the payout before
+   * responding, so this is very often already COMPLETE. Lets the first
+   * render skip straight to fetching the receipt instead of flashing
+   * "Processing" while re-fetching a state we already know.
+   */
+  initialSend?: Send | null;
   wallet: Wallet;
   onClose: () => void;
 };
 
-export function ReceiptModal({ sendId, wallet, onClose }: Props) {
-  const [send, setSend] = useState<Send | null>(null);
+export function ReceiptModal({ sendId, initialSend, wallet, onClose }: Props) {
+  const [send, setSend] = useState<Send | null>(initialSend ?? null);
   const [receipt, setReceipt] = useState<SendReceipt | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState<"download" | "share" | null>(null);
@@ -63,6 +71,11 @@ export function ReceiptModal({ sendId, wallet, onClose }: Props) {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
 
+    async function fetchReceipt() {
+      const { receipt: r } = await getSendReceipt(sendId);
+      if (!cancelled) setReceipt(r);
+    }
+
     async function poll() {
       try {
         const { send: s } = await getSend(sendId);
@@ -70,8 +83,7 @@ export function ReceiptModal({ sendId, wallet, onClose }: Props) {
         setSend(s);
 
         if (s.state === "COMPLETE") {
-          const { receipt: r } = await getSendReceipt(sendId);
-          if (!cancelled) setReceipt(r);
+          await fetchReceipt();
           return;
         }
         if (STOP_POLLING_STATES.has(s.state) || pollsRef.current >= MAX_POLLS) return;
@@ -84,11 +96,23 @@ export function ReceiptModal({ sendId, wallet, onClose }: Props) {
       }
     }
 
-    void poll();
+    // Already known COMPLETE from the confirm response — go straight for
+    // the receipt itself, no need to re-confirm the state first.
+    if (initialSend?.id === sendId && initialSend.state === "COMPLETE") {
+      fetchReceipt().catch((e) => {
+        if (!cancelled) setError(getErrorMessage(e, "Couldn't load this payment's status"));
+      });
+    } else {
+      void poll();
+    }
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
+    // initialSend is only meant to seed the very first render for this
+    // sendId — re-running this effect off its identity would re-poll on
+    // every parent re-render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sendId]);
 
   useEffect(() => {

@@ -84,6 +84,15 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
   const [activeSendReference, setActiveSendReference] = useState<string | null>(null);
   /** Set right after a send is submitted — opens the receipt modal, which polls until it settles. */
   const [receiptSendId, setReceiptSendId] = useState<string | null>(null);
+  /**
+   * The Send this confirm's own response already came back with — for
+   * Nomba (the common case) initiateSend awaits the payout before
+   * responding, so this is very often already COMPLETE. Seeding
+   * ReceiptModal with it means it can skip straight to the receipt
+   * instead of flashing "Processing" while it re-fetches what we
+   * already just got back.
+   */
+  const [receiptSendInit, setReceiptSendInit] = useState<Send | null>(null);
   /** Same idea as activeSendReference, for the crypto-withdrawal-to-wallet quote card. */
   const [activeWithdrawalReference, setActiveWithdrawalReference] = useState<string | null>(null);
   /** Set right after a chat-confirmed withdrawal is submitted — opens the withdrawal receipt modal. */
@@ -494,7 +503,10 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
   }, [addMessage]);
 
   const closePinVerify = useCallback(() => setPinVerifyOpen(false), []);
-  const closeReceipt = useCallback(() => setReceiptSendId(null), []);
+  const closeReceipt = useCallback(() => {
+    setReceiptSendId(null);
+    setReceiptSendInit(null);
+  }, []);
   const closeWithdrawalReceipt = useCallback(() => setReceiptWithdrawalId(null), []);
   const closeCrossChainSendReceipt = useCallback(() => setReceiptCrossChainSendId(null), []);
 
@@ -606,16 +618,17 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
 
       // Shared "it went through" tail — reached either from the normal
       // response or from recovering a send whose reply got lost in transit.
-      const finishSend = (sendId: string, message: string) => {
+      const finishSend = (completedSend: Send, message: string) => {
         pendingSendRef.current = null;
         setActiveSendReference(null);
-        setReceiptSendId(sendId);
+        setReceiptSendId(completedSend.id);
+        setReceiptSendInit(completedSend);
         addMessage({
           role: "bot",
           text: message,
           response: {
             type: "send_success",
-            orderId: `Order #${sendId.slice(0, 8)}`,
+            orderId: `Order #${completedSend.id.slice(0, 8)}`,
             message,
           },
         });
@@ -666,8 +679,11 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
         });
         // Backend's own wording — deliberately says "processing," not
         // "sent"/"complete," since settlement isn't confirmed at this
-        // point (see domain/offramp/service.ts on the backend).
-        finishSend(result.send.id, result.message);
+        // point for every provider (see domain/offramp/service.ts on the
+        // backend) — but for Nomba, initiateSend already awaited the
+        // payout before responding, so result.send is very often already
+        // COMPLETE here.
+        finishSend(result.send, result.message);
       } catch (e) {
         if (!(e instanceof TypeError)) {
           // A real HTTP error (4xx/5xx) — the send never went out.
@@ -685,7 +701,7 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
           const recovered = await recoverLostSend(draft.reference);
           if (recovered) {
             finishSend(
-              recovered.id,
+              recovered,
               `✅ Your send went through — ${formatToken(recovered.amountHuman)} ${recovered.tokenSymbol} to ${recovered.recipient.accountName}.`,
             );
           } else {
@@ -822,6 +838,7 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
     onPinVerified,
     activeSendReference,
     receiptSendId,
+    receiptSendInit,
     closeReceipt,
     activeWithdrawalReference,
     receiptWithdrawalId,

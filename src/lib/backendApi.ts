@@ -448,10 +448,13 @@ export function createOfframpSend(input: {
     tokenSymbol:     string;
   };
 }): Promise<{
-  send: { id: string; state: string };
+  // The backend's initiateSend returns the full Send row here, not a
+  // trimmed-down shape — for Nomba it already awaited the payout before
+  // responding, so this is very often already state: "COMPLETE".
+  send: Send;
   receiveAddress: string;
   validUntil: string;
-  /** Friendly "processing" confirmation text — deliberately not "completed," since settlement isn't confirmed yet. */
+  /** Friendly "processing" confirmation text — deliberately not "completed," since settlement isn't confirmed for every provider yet. */
   message: string;
 }> {
   return authedFetch("/offramp/sends", { method: "POST", body: JSON.stringify(input) });
