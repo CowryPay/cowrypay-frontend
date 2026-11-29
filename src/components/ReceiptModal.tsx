@@ -14,29 +14,33 @@ import { explorerUrlFor } from "@/lib/explorer";
 import { formatFiat, formatToken } from "@/lib/currency";
 import { getErrorMessage } from "@/lib/errors";
 
-const CARD_BG = "#0B0B0B";
+const CARD_BG = "#141414";
+// Nomba (the primary off-ramp provider) now settles within a few seconds via
+// webhook, not the ~1-2 min this used to assume — poll fast at first so a
+// send that's already done by the time this modal mounts doesn't sit on a
+// "Processing" screen waiting out a slow interval. Falls back to the slower
+// cadence after a few tries for providers/states that do take longer.
+const FAST_POLL_MS = 1000;
+const FAST_POLL_TRIES = 4;
 const POLL_INTERVAL_MS = 3000;
 const MAX_POLLS = 40;
 const STOP_POLLING_STATES = new Set(["COMPLETE", "FAILED", "SEND_REJECTED", "REFUNDED", "MANUAL_REVIEW"]);
 
-// Pure CSS zigzag (gradient triangles) — no image asset involved. An SVG
-// data-URI background-image here previously tainted the html2canvas
-// export on iOS Safari ("The operation is insecure"), even with the logo
-// <img> fixed via crossOrigin — CSS background-images have no crossOrigin
-// equivalent, so this was the only real fix.
-const ZIGZAG_STYLE = {
-  backgroundImage:
-    "linear-gradient(135deg, #00D437 25%, transparent 25%), " +
-    "linear-gradient(225deg, #00D437 25%, transparent 25%), " +
-    "linear-gradient(315deg, #00D437 25%, transparent 25%), " +
-    "linear-gradient(45deg, #00D437 25%, transparent 25%)",
-  backgroundPosition: "8px 0, 8px 0, 0 0, 0 0",
-  backgroundSize: "16px 16px",
-  backgroundRepeat: "repeat-x",
-} as const;
-
 function shortenAddress(address: string): string {
   return `${address.slice(0, 6)}…${address.slice(-4)}`;
+}
+
+/** Long bank/provider reference IDs (30+ digits) shown in full just push everything else off-screen. */
+function shortenMiddle(value: string, front = 8, back = 6): string {
+  if (value.length <= front + back + 1) return value;
+  return `${value.slice(0, front)}…${value.slice(-back)}`;
+}
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[1][0]).toUpperCase();
 }
 
 type Props = {
@@ -51,6 +55,7 @@ export function ReceiptModal({ sendId, wallet, onClose }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState<"download" | "share" | null>(null);
   const [senderAddress, setSenderAddress] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<string | null>(null);
   const pollsRef = useRef(0);
   const receiptRef = useRef<HTMLDivElement>(null);
 
@@ -71,8 +76,9 @@ export function ReceiptModal({ sendId, wallet, onClose }: Props) {
         }
         if (STOP_POLLING_STATES.has(s.state) || pollsRef.current >= MAX_POLLS) return;
 
+        const interval = pollsRef.current < FAST_POLL_TRIES ? FAST_POLL_MS : POLL_INTERVAL_MS;
         pollsRef.current += 1;
-        timer = setTimeout(poll, POLL_INTERVAL_MS);
+        timer = setTimeout(poll, interval);
       } catch (e) {
         if (!cancelled) setError(getErrorMessage(e, "Couldn't load this payment's status"));
       }
@@ -108,6 +114,16 @@ export function ReceiptModal({ sendId, wallet, onClose }: Props) {
   const state = send?.state;
   const badge = state ? describeSendState(state) : null;
   const isFailed = state === "FAILED" || state === "SEND_REJECTED" || state === "REFUNDED";
+
+  const copyValue = (field: string, value: string) => {
+    navigator.clipboard
+      ?.writeText(value)
+      .then(() => {
+        setCopiedField(field);
+        setTimeout(() => setCopiedField((f) => (f === field ? null : f)), 1500);
+      })
+      .catch(() => {});
+  };
 
   const waitForImages = (el: HTMLElement): Promise<void> => {
     const images = Array.from(el.querySelectorAll("img"));
@@ -183,6 +199,16 @@ export function ReceiptModal({ sendId, wallet, onClose }: Props) {
     }
   };
 
+  // bankSessionId (NIBSS) and providerTransferId (Nomba's own) are mutually
+  // exclusive on the backend — a transfer into a Nombank account stays
+  // inside Nomba and gets no session ID, so providerTransferId is the only
+  // reference there is for that case.
+  const traceId = receipt?.bankSessionId
+    ? { label: "SESSION ID", value: receipt.bankSessionId }
+    : receipt?.providerTransferId
+      ? { label: "TRANSFER ID", value: receipt.providerTransferId }
+      : null;
+
   return (
     <div
       className="absolute inset-0 z-[70] bg-cowry-dark flex flex-col"
@@ -253,78 +279,98 @@ export function ReceiptModal({ sendId, wallet, onClose }: Props) {
               <>
                 <div
                   ref={receiptRef}
-                  className="relative overflow-hidden rounded-3xl bg-cowry-dark border border-cowry-border"
+                  className="relative rounded-[28px] shadow-[0_24px_60px_-24px_rgba(0,0,0,0.6)]"
+                  style={{ background: CARD_BG, border: "1px solid #242424" }}
                 >
-                  <div
-                    className="absolute inset-x-0 top-0 h-14 opacity-[0.08]"
-                    style={ZIGZAG_STYLE}
-                  />
-                  <div
-                    className="absolute inset-x-0 bottom-0 h-14 opacity-[0.08]"
-                    style={ZIGZAG_STYLE}
-                  />
-
-                  <div className="relative px-6 py-7">
-                    <div className="flex items-center justify-between mb-7">
+                  <div className="px-6 pt-6">
+                    <div className="flex items-center justify-between mb-5">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src="/CowryPay.png" alt="CowryPay" width={110} height={21} className="object-contain" crossOrigin="anonymous" />
-                      <span className="text-xs text-cowry-muted">Transaction Receipt</span>
+                      <img src="/CowryPay.png" alt="CowryPay" width={100} height={19} className="object-contain" crossOrigin="anonymous" />
+                      <span className="inline-flex items-center gap-1.5 bg-cowry-green/10 border border-cowry-green/25 rounded-full pl-2 pr-2.5 py-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-cowry-green" />
+                        <span className="text-[10px] font-bold text-cowry-green tracking-wide">COMPLETE</span>
+                      </span>
                     </div>
 
-                    <p className="text-xs text-cowry-muted text-center mb-2">
-                      {new Date(receipt.completedAt).toLocaleDateString(undefined, {
-                        month: "short",
-                        day: "numeric",
-                        year: "numeric",
-                      })}
-                      {" • "}
-                      {new Date(receipt.completedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
-                    </p>
+                    <div className="flex flex-col items-center mb-5">
+                      <div className="w-[52px] h-[52px] rounded-full bg-cowry-green/10 border-[1.5px] border-cowry-green/40 flex items-center justify-center mb-3.5">
+                        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#00D437" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M20 6L9 17l-5-5" />
+                        </svg>
+                      </div>
+                      <p className="text-3xl font-extrabold text-white mb-0.5 tracking-tight">
+                        {receipt.fiatAmountReceived != null
+                          ? formatFiat(receipt.fiatAmountReceived, receipt.fiatCurrency)
+                          : `${formatToken(receipt.amountSent)} ${receipt.tokenSymbol}`}
+                      </p>
+                      <p className="text-xs text-cowry-muted">
+                        {new Date(receipt.completedAt).toLocaleDateString(undefined, {
+                          month: "short",
+                          day: "numeric",
+                          year: "numeric",
+                        })}{" "}
+                        at{" "}
+                        {new Date(receipt.completedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                      </p>
+                    </div>
+                  </div>
 
-                    <p className="text-3xl font-bold text-white text-center mb-1">
-                      {receipt.fiatAmountReceived != null
-                        ? formatFiat(receipt.fiatAmountReceived, receipt.fiatCurrency)
-                        : `${formatToken(receipt.amountSent)} ${receipt.tokenSymbol}`}
-                    </p>
-                    <p className="text-sm font-semibold text-cowry-green text-center mb-7">Successful</p>
+                  <div className="mx-[18px] border-t-[1.5px] border-dashed border-[#2E2E2E]" />
 
-                    <div className="space-y-5">
-                      <DetailRow
-                        label="RECIPIENT DETAILS"
-                        value={receipt.recipient.accountName}
-                        sub={`${receipt.recipient.institutionName} • ${receipt.recipient.accountIdentifierMasked}`}
-                      />
-                      {receipt.bankSessionId && (
-                        <DetailRow label="SESSION ID" value={receipt.bankSessionId} mono wrap />
-                      )}
-                      {senderAddress && (
-                        <DetailRow label="WALLET ADDRESS" value={shortenAddress(senderAddress)} mono />
-                      )}
-                      <DetailRow label="NETWORK" value={receipt.chain.toUpperCase()} />
-                      <DetailRow label="YOU SENT" value={`${formatToken(receipt.amountSent)} ${receipt.tokenSymbol}`} />
+                  <div className="px-6 pt-5 pb-2">
+                    <div className="flex items-center gap-3 bg-white/[0.03] border border-white/5 rounded-2xl px-4 py-3.5 mb-5">
+                      <div className="w-9 h-9 rounded-full bg-[#1F1F1F] text-cowry-green font-bold text-sm flex items-center justify-center flex-shrink-0">
+                        {initials(receipt.recipient.accountName)}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white truncate">{receipt.recipient.accountName}</div>
+                        <div className="text-[11.5px] text-cowry-muted mt-0.5 truncate">
+                          {receipt.recipient.institutionName} • {receipt.recipient.accountIdentifierMasked}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="text-[10.5px] font-bold text-[#585858] tracking-wider mb-0.5">TRANSACTION</div>
+                    <div>
+                      <Row label="YOU SENT" value={`${formatToken(receipt.amountSent)} ${receipt.tokenSymbol}`} />
                       {receipt.rate != null && (
-                        <DetailRow
-                          label="RATE"
-                          value={`1 ${receipt.tokenSymbol} ≈ ${formatFiat(receipt.rate, receipt.fiatCurrency)}`}
+                        <Row label="RATE" value={`1 ${receipt.tokenSymbol} ≈ ${formatFiat(receipt.rate, receipt.fiatCurrency)}`} />
+                      )}
+                      <Row label="NETWORK" value={receipt.chain.toUpperCase()} />
+                      {senderAddress && <Row label="WALLET" value={shortenAddress(senderAddress)} mono />}
+                      {traceId && (
+                        <Row
+                          label={traceId.label}
+                          value={shortenMiddle(traceId.value)}
+                          mono
+                          onCopy={() => copyValue(traceId.label, traceId.value)}
+                          copied={copiedField === traceId.label}
+                          last
                         />
                       )}
                     </div>
-
-                    {receipt.withdrawTxHash && explorerUrlFor(receipt.chain, receipt.withdrawTxHash) && (
-                      <a
-                        href={explorerUrlFor(receipt.chain, receipt.withdrawTxHash)!}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="block text-center text-xs text-cowry-green hover:text-cowry-mint font-medium mt-6"
-                      >
-                        View on-chain transaction ↗
-                      </a>
-                    )}
-
-                    <p className="text-center text-xs text-cowry-muted mt-10 pb-1">
-                      Thank you for choosing CowryPay
-                    </p>
                   </div>
+
+                  <div className="mx-[18px] border-t-[1.5px] border-dashed border-[#2E2E2E]" />
+
+                  <div className="px-6 py-4 flex items-center justify-center gap-1.5">
+                    <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#585858" strokeWidth="2">
+                      <rect x="5" y="11" width="14" height="9" rx="2" />
+                      <path d="M8 11V7a4 4 0 118 0v4" />
+                    </svg>
+                    <span className="text-[11px] text-[#585858]">Secured by CowryPay</span>
+                  </div>
+
+                  {receipt.withdrawTxHash && explorerUrlFor(receipt.chain, receipt.withdrawTxHash) && (
+                    <a
+                      href={explorerUrlFor(receipt.chain, receipt.withdrawTxHash)!}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block text-center text-xs text-cowry-green hover:text-cowry-mint font-medium pb-4"
+                    >
+                      View on-chain transaction ↗
+                    </a>
+                  )}
                 </div>
 
                 <div className="flex gap-2 mt-6">
@@ -352,22 +398,37 @@ export function ReceiptModal({ sendId, wallet, onClose }: Props) {
   );
 }
 
-function DetailRow({
-  label, value, sub, mono, wrap,
-}: { label: string; value: string; sub?: string; mono?: boolean; wrap?: boolean }) {
+function Row({
+  label, value, mono, last, onCopy, copied,
+}: { label: string; value: string; mono?: boolean; last?: boolean; onCopy?: () => void; copied?: boolean }) {
   return (
-    <div>
-      <div className={`flex ${wrap ? "flex-col items-start" : "items-center justify-between"} gap-1 gap-x-3`}>
-        <span className="text-[11px] text-cowry-muted tracking-wide flex-shrink-0 leading-relaxed py-0.5">
-          {label}
-        </span>
+    <div className={`flex items-center justify-between gap-3 py-3 ${last ? "" : "border-b border-white/[0.055]"}`}>
+      <span className="text-[10.5px] text-[#7A7A7A] tracking-wide font-semibold flex-shrink-0">{label}</span>
+      <span className="flex items-center gap-1.5 min-w-0">
         <span
-          className={`${wrap ? "text-left break-all" : "text-right min-w-0 truncate"} font-semibold text-white leading-relaxed py-0.5 ${mono ? "font-mono text-xs" : "text-sm"}`}
+          className={`text-right text-[#F2F2F2] font-semibold truncate ${mono ? "font-mono text-[12.5px]" : "text-[13.5px]"}`}
         >
           {value}
         </span>
-      </div>
-      {sub && <p className="text-right text-xs text-cowry-muted mt-0.5 truncate leading-relaxed py-0.5">{sub}</p>}
+        {onCopy && (
+          <button
+            onClick={onCopy}
+            aria-label={`Copy ${label.toLowerCase()}`}
+            className="flex-shrink-0 text-[#7A7A7A] hover:text-cowry-green transition-colors p-0.5"
+          >
+            {copied ? (
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="#00D437" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M20 6L9 17l-5-5" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="9" y="9" width="12" height="12" rx="2" />
+                <path d="M5 15H4a1 1 0 01-1-1V4a1 1 0 011-1h10a1 1 0 011 1v1" />
+              </svg>
+            )}
+          </button>
+        )}
+      </span>
     </div>
   );
 }

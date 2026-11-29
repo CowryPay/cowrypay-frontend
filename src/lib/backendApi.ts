@@ -232,6 +232,10 @@ export type SendReceipt = {
   // The NIBSS session ID for a Nomba bank transfer, so the user can trace
   // it with their own bank — null for providers that don't set one.
   bankSessionId:  string | null;
+  // Nomba's own transfer ID, sent only when bankSessionId is null — a
+  // transfer into a Nombank account stays inside Nomba and gets no NIBSS
+  // session ID, so this is the fallback reference instead of a blank row.
+  providerTransferId: string | null;
 };
 
 /** Only available once a send has reached COMPLETE — 400s otherwise. */
