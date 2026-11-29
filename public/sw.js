@@ -12,5 +12,15 @@ self.addEventListener("activate", (event) => {
 });
 
 self.addEventListener("fetch", (event) => {
-  event.respondWith(fetch(event.request));
+  const req = event.request;
+
+  // Never touch non-GET requests or cross-origin (backend) calls — hand
+  // them back to the browser untouched. A POST that this worker re-issues
+  // itself can fail (observed on iOS Safari: "FetchEvent.respondWith
+  // received an error") even after the backend already completed the
+  // request, making a successful send look like a failure on the phone.
+  if (req.method !== "GET") return;
+  if (new URL(req.url).origin !== self.location.origin) return;
+
+  event.respondWith(fetch(req));
 });

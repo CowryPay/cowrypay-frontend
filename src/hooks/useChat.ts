@@ -4,6 +4,7 @@ import { resetSession } from "@/lib/agent";
 import {
   sendChatMessage,
   createOfframpSend,
+  getSends,
   initiateCryptoWithdrawal,
   initiateCrossChainSend,
   initiateStellarInternalTransfer,
@@ -13,6 +14,7 @@ import {
   type CryptoWithdrawalDraft,
   type CrossChainSendDraft,
   type InternalTransferDraft,
+  type Send,
 } from "@/lib/backendApi";
 import { formatFiat, formatToken } from "@/lib/currency";
 import { computeCryptoWithdrawalFeeSplit, computeCrossChainSendFeeSplit } from "@/lib/cryptoWithdrawalFee";
@@ -38,6 +40,27 @@ function formatTimeLeft(validUntil: string): string {
   if (minutes === 0) return `${seconds}s`;
   if (seconds === 0) return `${minutes} min`;
   return `${minutes}m ${seconds}s`;
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * POST /offramp/sends can succeed on the backend while the phone never gets
+ * the reply (dropped connection, backgrounding mid-request). That's a
+ * TypeError thrown by fetch() itself, not an HTTP error — never guess in
+ * that case, look the send up by its locked quote's reference before
+ * telling the user it failed.
+ */
+async function recoverLostSend(reference: string): Promise<Send | null> {
+  for (let i = 0; i < 5; i++) {
+    await sleep(2000);
+    const { sends } = await getSends().catch(() => ({ sends: [] as Send[] }));
+    const found = sends.find((s) => s.reference === reference);
+    if (found) return found;
+  }
+  return null;
 }
 
 /** Clear server pending state after this long without a user message. */
@@ -581,41 +604,19 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
       const draft = pendingSendRef.current;
       if (!draft) return;
 
-      setLoading(true);
-      try {
-        const result = await createOfframpSend({
-          amount: draft.amount,
-          fiatCurrency: draft.fiatCurrency,
-          recipient: draft.recipient,
-          pin,
-          rate: draft.rate,
-          chain: draft.chain,
-          existingOrder: {
-            orderId:         draft.orderId,
-            receiveAddress:  draft.receiveAddress,
-            validUntil:      draft.validUntil,
-            rate:            draft.rate,
-            reference:       draft.reference,
-            feeAmount:       draft.feeAmount,
-            treasuryAddress: draft.treasuryAddress,
-            provider:        draft.provider,
-            tokenSymbol:     draft.tokenSymbol,
-          },
-        });
+      // Shared "it went through" tail — reached either from the normal
+      // response or from recovering a send whose reply got lost in transit.
+      const finishSend = (sendId: string, message: string) => {
         pendingSendRef.current = null;
         setActiveSendReference(null);
-        setReceiptSendId(result.send.id);
-        const orderId = result.send.id.slice(0, 8);
+        setReceiptSendId(sendId);
         addMessage({
           role: "bot",
-          text: result.message,
+          text: message,
           response: {
             type: "send_success",
-            orderId: `Order #${orderId}`,
-            // Backend's own wording — deliberately says "processing," not
-            // "sent"/"complete," since settlement isn't confirmed at this
-            // point (see domain/offramp/service.ts on the backend).
-            message: result.message,
+            orderId: `Order #${sendId.slice(0, 8)}`,
+            message,
           },
         });
 
@@ -640,12 +641,60 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
             `${draft.recipient.institutionName ? ` (${draft.recipient.institutionName})` : ""} as a recipient?\n\n` +
             `Reply with a nickname (e.g. "mom"), or say "skip".`,
         });
-      } catch (e) {
-        // The quote/draft stays live (not cleared) so Confirm can be tapped again to retry.
-        addMessage({
-          role: "bot",
-          text: `⚠️ Couldn't complete the send: ${e instanceof Error ? e.message : "unknown error"}`,
+      };
+
+      setLoading(true);
+      try {
+        const result = await createOfframpSend({
+          amount: draft.amount,
+          fiatCurrency: draft.fiatCurrency,
+          recipient: draft.recipient,
+          pin,
+          rate: draft.rate,
+          chain: draft.chain,
+          existingOrder: {
+            orderId:         draft.orderId,
+            receiveAddress:  draft.receiveAddress,
+            validUntil:      draft.validUntil,
+            rate:            draft.rate,
+            reference:       draft.reference,
+            feeAmount:       draft.feeAmount,
+            treasuryAddress: draft.treasuryAddress,
+            provider:        draft.provider,
+            tokenSymbol:     draft.tokenSymbol,
+          },
         });
+        // Backend's own wording — deliberately says "processing," not
+        // "sent"/"complete," since settlement isn't confirmed at this
+        // point (see domain/offramp/service.ts on the backend).
+        finishSend(result.send.id, result.message);
+      } catch (e) {
+        if (!(e instanceof TypeError)) {
+          // A real HTTP error (4xx/5xx) — the send never went out.
+          // The quote/draft stays live so Confirm can be tapped again to retry.
+          addMessage({
+            role: "bot",
+            text: `⚠️ Couldn't complete the send: ${e instanceof Error ? e.message : "unknown error"}`,
+          });
+        } else {
+          // fetch() itself threw — the request may still have reached the
+          // backend and completed there. Never show a raw network error;
+          // look the send up by its locked quote's reference before
+          // deciding whether it actually failed.
+          addMessage({ role: "bot", text: "Checking your send…" });
+          const recovered = await recoverLostSend(draft.reference);
+          if (recovered) {
+            finishSend(
+              recovered.id,
+              `✅ Your send went through — ${formatToken(recovered.amountHuman)} ${recovered.tokenSymbol} to ${recovered.recipient.accountName}.`,
+            );
+          } else {
+            addMessage({
+              role: "bot",
+              text: "We couldn't confirm whether your send went through. Check History before trying again.",
+            });
+          }
+        }
       } finally {
         setLoading(false);
       }

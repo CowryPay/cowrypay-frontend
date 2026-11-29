@@ -181,6 +181,9 @@ export type SendState =
 
 export type Send = {
   id:             string;
+  // The locked quote's own reference — present on every row returned here,
+  // used to re-find a send whose POST /offramp/sends reply got lost.
+  reference:      string;
   tokenSymbol:    string;
   chain:          string;
   amountHuman:    string;
