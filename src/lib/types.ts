@@ -139,17 +139,20 @@ export type ChatResponse =
       reference: string;
     }
   | {
-      /** On-ramp order created — shows virtual bank account for user to pay into. */
-      type: "onramp_virtual_account";
+      /**
+       * A "buy crypto with naira" quote chat has resolved, awaiting user
+       * confirm. No PIN step: confirming calls POST /onramp/orders
+       * directly and opens the payment-instructions modal — the user is
+       * paying INTO their own balance, nothing of theirs moves out.
+       */
+      type: "onramp_quote";
       preview: string;
-      bank: string;
-      accountNumber: string;
-      accountName: string;
-      amountToTransfer: string;
-      fiatCurrency: string;
-      estimatedUsdc: string;
-      validUntil: string;
-      orderId: string;
+      amount: string;
+      tokenSymbol: string;
+      chain: string;
+      nairaAmount: string;
+      /** Identifies which specific draft this card represents — lets the UI tell a stale card (from earlier in the chat) apart from the one currently actionable. */
+      reference: string;
     };
 
 /** A merged, display-ready entry from a send, deposit, crypto withdrawal, or cross-chain send — powers Transaction History. */

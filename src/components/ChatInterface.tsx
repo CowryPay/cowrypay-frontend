@@ -16,6 +16,7 @@ import { VerifyPinModal }     from "./VerifyPinModal";
 import { ReceiptModal }       from "./ReceiptModal";
 import { CryptoWithdrawalReceiptModal } from "./CryptoWithdrawalReceiptModal";
 import { CrossChainSendReceiptModal } from "./CrossChainSendReceiptModal";
+import { OnrampPaymentModal } from "./OnrampPaymentModal";
 import { AppLockScreen }      from "./AppLockScreen";
 import { DepositModal }       from "./DepositModal";
 import { hasLocalBiometricCredential } from "@/lib/biometric";
@@ -61,6 +62,7 @@ export function ChatInterface() {
     activeWithdrawalReference, receiptWithdrawalId, closeWithdrawalReceipt,
     activeCrossChainSendReference, receiptCrossChainSendId, closeCrossChainSendReceipt,
     activeInternalTransferReference,
+    activeOnrampReference, onrampOrder, closeOnrampOrder,
   } = useChat(user, (chain) => { setDepositInitialChain(chain); setShowDeposit(true); });
 
   const [locked, setLocked] = useState(false);
@@ -260,6 +262,7 @@ export function ChatInterface() {
             activeWithdrawalReference={activeWithdrawalReference}
             activeCrossChainSendReference={activeCrossChainSendReference}
             activeInternalTransferReference={activeInternalTransferReference}
+            activeOnrampReference={activeOnrampReference}
             sendPending={loading || pinVerifyOpen}
           />
         ))}
@@ -407,6 +410,10 @@ export function ChatInterface() {
 
       {receiptCrossChainSendId && (
         <CrossChainSendReceiptModal crossChainSendId={receiptCrossChainSendId} onClose={closeCrossChainSendReceipt} />
+      )}
+
+      {onrampOrder && (
+        <OnrampPaymentModal order={onrampOrder.order} payTo={onrampOrder.payTo} onClose={closeOnrampOrder} />
       )}
 
       {showDeposit && wallet && (

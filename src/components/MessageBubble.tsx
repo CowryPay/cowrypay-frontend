@@ -7,7 +7,7 @@ import { RemittanceQuoteCard } from "./RemittanceQuoteCard";
 import { CryptoWithdrawalQuoteCard } from "./CryptoWithdrawalQuoteCard";
 import { CrossChainSendQuoteCard } from "./CrossChainSendQuoteCard";
 import { InternalTransferQuoteCard } from "./InternalTransferQuoteCard";
-import { OnRampCard } from "./OnRampCard";
+import { OnrampQuoteCard } from "./OnrampQuoteCard";
 import { DepositAddressCard } from "./DepositAddressCard";
 import { SendSuccessCard } from "./SendSuccessCard";
 
@@ -31,13 +31,15 @@ interface Props {
   activeCrossChainSendReference: string | null;
   /** Same idea as activeQuoteReference, for the internal-transfer quote card. */
   activeInternalTransferReference: string | null;
+  /** Same idea as activeQuoteReference, for the on-ramp quote card. */
+  activeOnrampReference: string | null;
   /** True while a send is being confirmed (PIN open or in flight) — freezes the active quote card so it can't be double-tapped. */
   sendPending: boolean;
 }
 
 export function MessageBubble({
   message, onConfirm, onCancel, onSign, onApprove, onViewAllTxHistory, txLoading,
-  activeQuoteReference, activeWithdrawalReference, activeCrossChainSendReference, activeInternalTransferReference, sendPending,
+  activeQuoteReference, activeWithdrawalReference, activeCrossChainSendReference, activeInternalTransferReference, activeOnrampReference, sendPending,
 }: Props) {
   const isUser = message.role === "user";
   const r = message.response;
@@ -47,8 +49,8 @@ export function MessageBubble({
 
       <div className={`max-w-[82%] flex flex-col gap-1.5 ${isUser ? "items-end" : "items-start"}`}>
 
-        {/* Bubble — remittance/withdrawal/cross-chain quotes fold this text into the card below instead */}
-        {r?.type !== "remittance_quote" && r?.type !== "crypto_withdrawal_quote" && r?.type !== "cross_chain_send_quote" && r?.type !== "internal_transfer_quote" && r?.type !== "send_success" && (
+        {/* Bubble — remittance/withdrawal/cross-chain/on-ramp quotes fold this text into the card below instead */}
+        {r?.type !== "remittance_quote" && r?.type !== "crypto_withdrawal_quote" && r?.type !== "cross_chain_send_quote" && r?.type !== "internal_transfer_quote" && r?.type !== "onramp_quote" && r?.type !== "send_success" && (
           <div
             className={`px-4 py-3 rounded-[22px] text-sm whitespace-pre-wrap break-words leading-relaxed ${
               isUser
@@ -130,17 +132,17 @@ export function MessageBubble({
           <TxHistoryCard items={r.items} onViewAll={onViewAllTxHistory} />
         )}
 
-        {/* On-ramp virtual account */}
-        {r?.type === "onramp_virtual_account" && (
-          <OnRampCard
-            bank={r.bank}
-            accountNumber={r.accountNumber}
-            accountName={r.accountName}
-            amountToTransfer={r.amountToTransfer}
-            fiatCurrency={r.fiatCurrency}
-            estimatedUsdc={r.estimatedUsdc}
-            validUntil={r.validUntil}
-            orderId={r.orderId}
+        {/* On-ramp (buy crypto with naira) quote awaiting confirm */}
+        {r?.type === "onramp_quote" && (
+          <OnrampQuoteCard
+            description={message.text}
+            amount={r.amount}
+            tokenSymbol={r.tokenSymbol}
+            chain={r.chain}
+            nairaAmount={r.nairaAmount}
+            disabled={r.reference !== activeOnrampReference || sendPending}
+            onConfirm={onConfirm}
+            onCancel={onCancel}
           />
         )}
 

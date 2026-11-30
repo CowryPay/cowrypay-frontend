@@ -8,12 +8,16 @@ import {
   initiateCryptoWithdrawal,
   initiateCrossChainSend,
   initiateStellarInternalTransfer,
+  createOnrampOrder,
   saveRecipient,
   type PublicUser,
   type RemittanceDraft,
   type CryptoWithdrawalDraft,
   type CrossChainSendDraft,
   type InternalTransferDraft,
+  type OnrampDraft,
+  type OnrampOrder,
+  type OnrampPayTo,
   type Send,
 } from "@/lib/backendApi";
 import { formatFiat, formatToken } from "@/lib/currency";
@@ -103,6 +107,10 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
   const [receiptCrossChainSendId, setReceiptCrossChainSendId] = useState<string | null>(null);
   /** Same idea as activeSendReference, for the internal-transfer quote card. */
   const [activeInternalTransferReference, setActiveInternalTransferReference] = useState<string | null>(null);
+  /** Same idea as activeSendReference, for the on-ramp quote card. */
+  const [activeOnrampReference, setActiveOnrampReference] = useState<string | null>(null);
+  /** Set right after an on-ramp order is created — opens the payment-instructions modal, which polls until it's credited (or expires). */
+  const [onrampOrder, setOnrampOrder] = useState<{ order: OnrampOrder; payTo: OnrampPayTo } | null>(null);
   const sessionIdRef = useRef(newSessionId());
   const bottomRef = useRef<HTMLDivElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -119,6 +127,8 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
   const pendingCrossChainSendRef = useRef<CrossChainSendDraft | null>(null);
   /** Mirrors pendingSendRef for the internal-transfer flow — same one-draft-at-a-time invariant. */
   const pendingInternalTransferRef = useRef<InternalTransferDraft | null>(null);
+  /** Mirrors pendingSendRef for the on-ramp (buy with naira) flow — same one-draft-at-a-time invariant, but confirming this needs no PIN (see OnrampDraft's own comment). */
+  const pendingOnrampRef = useRef<OnrampDraft | null>(null);
   /** Set right after a send completes — the next message is read as a nickname (or "skip"), not a normal chat message. */
   const pendingSaveRecipientRef = useRef<{
     institution: string;
@@ -174,11 +184,13 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
    * forwards the message and turns a resolved draft into a confirm card.
    */
   const fetchAgentResponse = useCallback(async (text: string, signal?: AbortSignal): Promise<ChatResponse> => {
-    const { reply, pendingSend, pendingCryptoWithdrawal, pendingCrossChainSend, pendingInternalTransfer, requiredAction } =
+    const { reply, pendingSend, pendingCryptoWithdrawal, pendingCrossChainSend, pendingInternalTransfer, pendingOnramp, requiredAction } =
       await sendChatMessage(text, signal);
     if (pendingInternalTransfer) {
       pendingSendRef.current = null;
       setActiveSendReference(null);
+      pendingOnrampRef.current = null;
+      setActiveOnrampReference(null);
       pendingCryptoWithdrawalRef.current = null;
       setActiveWithdrawalReference(null);
       pendingCrossChainSendRef.current = null;
@@ -209,6 +221,8 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
     if (pendingCrossChainSend) {
       pendingSendRef.current = null;
       setActiveSendReference(null);
+      pendingOnrampRef.current = null;
+      setActiveOnrampReference(null);
       pendingCryptoWithdrawalRef.current = null;
       setActiveWithdrawalReference(null);
       pendingInternalTransferRef.current = null;
@@ -253,6 +267,8 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
     if (pendingCryptoWithdrawal) {
       pendingSendRef.current = null;
       setActiveSendReference(null);
+      pendingOnrampRef.current = null;
+      setActiveOnrampReference(null);
       pendingCrossChainSendRef.current = null;
       setActiveCrossChainSendReference(null);
       pendingInternalTransferRef.current = null;
@@ -296,6 +312,8 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
       };
     }
     if (pendingSend) {
+      pendingOnrampRef.current = null;
+      setActiveOnrampReference(null);
       pendingCryptoWithdrawalRef.current = null;
       setActiveWithdrawalReference(null);
       pendingCrossChainSendRef.current = null;
@@ -338,6 +356,39 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
         feeLabel: `${feeAmount} ${sendToken}`,
         chain: pendingSend.chain,
         reference: pendingSend.reference,
+      };
+    }
+    if (pendingOnramp) {
+      pendingSendRef.current = null;
+      setActiveSendReference(null);
+      pendingCryptoWithdrawalRef.current = null;
+      setActiveWithdrawalReference(null);
+      pendingCrossChainSendRef.current = null;
+      setActiveCrossChainSendReference(null);
+      pendingInternalTransferRef.current = null;
+      setActiveInternalTransferReference(null);
+      pendingOnrampRef.current = pendingOnramp;
+      const reference = crypto.randomUUID();
+      setActiveOnrampReference(reference);
+      const obAmount = formatToken(pendingOnramp.amount);
+      const obFee = formatToken(pendingOnramp.feeAmount);
+      const obNaira = formatFiat(pendingOnramp.nairaAmount, "NGN");
+      const obPreview = [
+        "💰 Buy Crypto",
+        `You get: ${obAmount} ${pendingOnramp.tokenSymbol} (${pendingOnramp.chain})`,
+        `You pay: ${obNaira}`,
+        `Rate: 1 ${pendingOnramp.tokenSymbol} ≈ ${formatFiat(pendingOnramp.rate, "NGN")}, fee ${obFee} ${pendingOnramp.tokenSymbol} included`,
+        "",
+        "Reply confirm to get the account to pay into, or cancel to abort.",
+      ].join("\n");
+      return {
+        type: "onramp_quote",
+        preview: obPreview,
+        amount: obAmount,
+        tokenSymbol: pendingOnramp.tokenSymbol,
+        chain: pendingOnramp.chain,
+        nairaAmount: obNaira,
+        reference,
       };
     }
     // Off-ramp/on-ramp refused for missing KYC — same "direct them how to
@@ -447,6 +498,35 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
   }, [resetSessionState]);
 
   /**
+   * On-ramp confirm needs no PIN (see OnrampDraft's own comment on why) —
+   * tapping Confirm calls this directly instead of opening VerifyPinModal.
+   */
+  const submitOnramp = useCallback(async () => {
+    const draft = pendingOnrampRef.current;
+    if (!draft) return;
+    setLoading(true);
+    try {
+      const { order, payTo, message } = await createOnrampOrder({
+        chain: draft.chain,
+        token: draft.tokenSymbol,
+        amount: draft.amount,
+      });
+      pendingOnrampRef.current = null;
+      setActiveOnrampReference(null);
+      setOnrampOrder({ order, payTo });
+      addMessage({ role: "bot", text: message });
+    } catch (e) {
+      // The draft stays live (not cleared) so Confirm can be tapped again to retry.
+      addMessage({
+        role: "bot",
+        text: `⚠️ Couldn't create the order: ${e instanceof Error ? e.message : "unknown error"}`,
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, [addMessage]);
+
+  /**
    * Called when user taps Confirm on the send (or withdrawal) quote card —
    * opens PIN verification. `memo` is only ever passed by
    * CryptoWithdrawalQuoteCard (Stellar-only field, editable right on the
@@ -460,8 +540,15 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
       !pendingSendRef.current &&
       !pendingCryptoWithdrawalRef.current &&
       !pendingCrossChainSendRef.current &&
-      !pendingInternalTransferRef.current
+      !pendingInternalTransferRef.current &&
+      !pendingOnrampRef.current
     ) return;
+    // No PIN for this one — the user is paying INTO their own balance,
+    // nothing of theirs moves out. Checked before every other branch below.
+    if (pendingOnrampRef.current) {
+      void submitOnramp();
+      return;
+    }
     if (memo !== undefined && pendingCryptoWithdrawalRef.current) {
       pendingCryptoWithdrawalRef.current = { ...pendingCryptoWithdrawalRef.current, memo: memo || undefined };
     }
@@ -487,12 +574,14 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
       return;
     }
     setPinVerifyOpen(true);
-  }, [user, addMessage]);
+  }, [user, addMessage, submitOnramp]);
 
   /** Called when user taps Cancel on the send (or withdrawal) quote card. */
   const cancel = useCallback(() => {
     pendingSendRef.current = null;
     setActiveSendReference(null);
+    pendingOnrampRef.current = null;
+    setActiveOnrampReference(null);
     pendingCryptoWithdrawalRef.current = null;
     setActiveWithdrawalReference(null);
     pendingCrossChainSendRef.current = null;
@@ -509,6 +598,7 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
   }, []);
   const closeWithdrawalReceipt = useCallback(() => setReceiptWithdrawalId(null), []);
   const closeCrossChainSendReceipt = useCallback(() => setReceiptCrossChainSendId(null), []);
+  const closeOnrampOrder = useCallback(() => setOnrampOrder(null), []);
 
   /**
    * VerifyPinModal already confirmed this PIN is correct before calling this
@@ -847,6 +937,9 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
     receiptCrossChainSendId,
     closeCrossChainSendReceipt,
     activeInternalTransferReference,
+    activeOnrampReference,
+    onrampOrder,
+    closeOnrampOrder,
   };
 }
 

@@ -358,6 +358,23 @@ export type InternalTransferDraft = {
 };
 
 /**
+ * A chat-resolved "buy crypto with naira" quote awaiting user confirm.
+ * Unlike every other draft here, confirming this needs NO PIN — the user
+ * is paying INTO their own balance from their own bank account, nothing
+ * of theirs moves out, so there's nothing for a PIN to protect. Confirm
+ * calls createOnrampOrder directly with these fields, which returns the
+ * account to actually pay into.
+ */
+export type OnrampDraft = {
+  chain:       string;
+  tokenSymbol: string;
+  amount:      string;
+  feeAmount:   string;
+  rate:        string;
+  nairaAmount: string;
+};
+
+/**
  * Real backend chat — deterministic balance/address/help answers, an LLM
  * that parses free-form "send $X to Y" requests into a multi-turn remittance
  * draft (server-persisted between messages), and a Groq/Claude fallback for
@@ -367,6 +384,8 @@ export type InternalTransferDraft = {
  * `pendingCrossChainSend` is the same idea for moving funds to a different
  * chain — see CrossChainSendDraft. `pendingInternalTransfer` is the same
  * idea for a CowryPay-to-CowryPay transfer — see InternalTransferDraft.
+ * `pendingOnramp` is the same idea for buying crypto with naira — see
+ * OnrampDraft.
  */
 export function sendChatMessage(
   message: string,
@@ -377,6 +396,7 @@ export function sendChatMessage(
   pendingCryptoWithdrawal?: CryptoWithdrawalDraft;
   pendingCrossChainSend?: CrossChainSendDraft;
   pendingInternalTransfer?: InternalTransferDraft;
+  pendingOnramp?: OnrampDraft;
   // Set when an off-ramp or on-ramp request was refused for missing KYC —
   // same idea as the client's own `!user.pinSet` check, just server-driven.
   // Only ever "verify_identity" today.
@@ -631,4 +651,61 @@ export function initiateStellarInternalTransfer(input: {
   tokenSymbol?:    string;
 }): Promise<{ transfer: InternalTransfer }> {
   return authedFetch("/internal-transfers/stellar", { method: "POST", body: JSON.stringify(input) });
+}
+
+// ── On-ramp (buy crypto by paying naira into our account) ──────────────────
+
+export type OnrampOrderState = "AWAITING_PAYMENT" | "PAID" | "CREDITED" | "EXPIRED" | "CANCELLED";
+
+/** Who and where to pay — a fixed CowryPay sub-account, or (when a fallback provider filled the order) that provider's own account. */
+export type OnrampPayTo = {
+  bankName:      string;
+  accountNumber: string;
+  accountName:   string;
+};
+
+export type OnrampOrder = {
+  id:          string;
+  state:       OnrampOrderState;
+  chain:       string;
+  tokenSymbol: string;
+  amount:      string;
+  feeAmount:   string;
+  rate:        string;
+  nairaAmount: string;
+  /** Optional transfer narration — never required for the payment to be credited. */
+  reference:   string;
+  expiresAt:   string;
+  creditedAt:  string | null;
+  createdAt:   string;
+};
+
+/**
+ * Creates the order (replacing any unpaid one the user already had) and
+ * returns exactly where and how much to pay. No PIN — see OnrampDraft's
+ * own comment on why.
+ */
+export function createOnrampOrder(input: {
+  chain:  string;
+  token:  string;
+  amount: string;
+}): Promise<{ order: OnrampOrder; payTo: OnrampPayTo; message: string }> {
+  return authedFetch("/onramp/orders", { method: "POST", body: JSON.stringify(input) });
+}
+
+/**
+ * Poll until order.state is no longer AWAITING_PAYMENT. payTo/message are
+ * only present while still awaiting payment (so a reopened app can still
+ * show them); claimHint is non-null once pasting the bank receipt's
+ * Session ID in chat is worth offering (never for an order a fallback
+ * provider filled — that one settles automatically, no Session ID to
+ * paste — see claimHintFor's own comment on the backend).
+ */
+export function getOnrampOrder(id: string): Promise<{
+  order:     OnrampOrder;
+  payTo?:    OnrampPayTo;
+  message?:  string;
+  claimHint?: string | null;
+}> {
+  return authedFetch(`/onramp/orders/${id}`);
 }
