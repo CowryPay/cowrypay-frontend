@@ -709,3 +709,15 @@ export function getOnrampOrder(id: string): Promise<{
 }> {
   return authedFetch(`/onramp/orders/${id}`);
 }
+
+/**
+ * Fallback for a payment that wasn't credited automatically: the Session
+ * ID off the user's own bank transfer receipt. Credited only if it's
+ * unclaimed, matches this order's exact amount, and the sender name
+ * matches the user's own KYC name — errors here are already safe,
+ * friendly text (see ClaimNotFoundError etc. on the backend), never a
+ * description of someone else's payment.
+ */
+export function claimOnrampOrder(id: string, sessionId: string): Promise<{ order: OnrampOrder }> {
+  return authedFetch(`/onramp/orders/${id}/claim`, { method: "POST", body: JSON.stringify({ sessionId }) });
+}

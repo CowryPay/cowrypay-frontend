@@ -1,6 +1,6 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
-import { getOnrampOrder, type OnrampOrder, type OnrampPayTo } from "@/lib/backendApi";
+import { useEffect, useState } from "react";
+import { claimOnrampOrder, getOnrampOrder, type OnrampOrder, type OnrampPayTo } from "@/lib/backendApi";
 import { formatFiat, formatToken } from "@/lib/currency";
 import { getErrorMessage } from "@/lib/errors";
 
@@ -38,6 +38,17 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
   const [error, setError] = useState<string | null>(null);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [, forceTick] = useState(0);
+  /**
+   * "I've sent it" (the merchant-checkout pattern) — "idle" is the
+   * button, "checking" is an eager one-off status re-check (on top of the
+   * regular poll) so the credited state can land immediately instead of
+   * waiting out POLL_INTERVAL_MS, and "form" is the Session ID fallback
+   * for when that eager check comes back still AWAITING_PAYMENT.
+   */
+  const [ivePaidState, setIvePaidState] = useState<"idle" | "checking" | "form">("idle");
+  const [sessionId, setSessionId] = useState("");
+  const [claiming, setClaiming] = useState(false);
+  const [claimError, setClaimError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,6 +95,35 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
         setTimeout(() => setCopiedField((f) => (f === field ? null : f)), 1500);
       })
       .catch(() => {});
+  };
+
+  const handleIvePaid = async () => {
+    setIvePaidState("checking");
+    try {
+      const res = await getOnrampOrder(initialOrder.id);
+      setOrder(res.order);
+      if (res.payTo) setPayTo(res.payTo);
+      setClaimHint(res.claimHint ?? null);
+    } catch {
+      // The regular poll keeps retrying in the background — this was just
+      // an eager check, so a failure here isn't worth surfacing.
+    }
+    setIvePaidState("form");
+  };
+
+  const handleClaim = async () => {
+    const trimmed = sessionId.trim();
+    if (!trimmed || claiming) return;
+    setClaiming(true);
+    setClaimError(null);
+    try {
+      const { order: claimed } = await claimOnrampOrder(order.id, trimmed);
+      setOrder(claimed);
+    } catch (e) {
+      setClaimError(getErrorMessage(e, "Couldn't check that Session ID"));
+    } finally {
+      setClaiming(false);
+    }
   };
 
   const countdown = timeLeft(order.expiresAt);
@@ -190,17 +230,61 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
 
                   <div className="mx-[18px] border-t-[1.5px] border-dashed border-[#2E2E2E]" />
 
-                  <div className="px-6 py-4">
-                    <p className="text-xs text-cowry-muted leading-relaxed text-center">
+                  <div className="px-6 pt-4 pb-6">
+                    <p className="text-xs text-cowry-muted leading-relaxed text-center mb-4">
                       Send the exact amount above from a bank account in your own name. Your balance updates
                       automatically as soon as it arrives.
                     </p>
+
+                    {ivePaidState === "idle" && (
+                      <button
+                        onClick={handleIvePaid}
+                        className="w-full border border-cowry-green/50 text-cowry-green text-sm font-semibold py-3 rounded-full hover:border-cowry-green hover:bg-cowry-green/5 transition-all"
+                      >
+                        I've sent the money
+                      </button>
+                    )}
+
+                    {ivePaidState === "checking" && (
+                      <div className="flex items-center justify-center gap-2 py-3 text-sm text-cowry-muted">
+                        <span className="w-4 h-4 border-2 border-cowry-green border-t-transparent rounded-full animate-spin" />
+                        Checking…
+                      </div>
+                    )}
+
+                    {ivePaidState === "form" && (
+                      <div>
+                        <p className="text-xs text-cowry-muted leading-relaxed text-center mb-3">
+                          {claimHint ?? "Not credited yet — it can take a minute. If it still hasn't landed, paste the Session ID from your bank transfer receipt:"}
+                        </p>
+                        {claimError && (
+                          <div className="mb-3 px-3 py-2 bg-red-500/10 border border-red-500/20 text-red-400 text-xs rounded-xl leading-relaxed">
+                            {claimError}
+                          </div>
+                        )}
+                        <div className="flex gap-2">
+                          <input
+                            value={sessionId}
+                            onChange={(e) => setSessionId(e.target.value)}
+                            placeholder="Session ID"
+                            className="flex-1 min-w-0 bg-white/[0.03] border border-cowry-border rounded-xl px-3 py-2.5 text-sm text-white placeholder:text-cowry-muted focus:outline-none focus:border-cowry-green/50"
+                          />
+                          <button
+                            onClick={handleClaim}
+                            disabled={!sessionId.trim() || claiming}
+                            className="bg-cowry-green text-black text-sm font-bold px-5 rounded-xl disabled:opacity-40 disabled:cursor-not-allowed active:scale-95 transition-all flex-shrink-0"
+                          >
+                            {claiming ? "…" : "Check"}
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </>
               )}
             </div>
 
-            {claimHint && order.state === "AWAITING_PAYMENT" && (
+            {claimHint && ivePaidState === "idle" && order.state === "AWAITING_PAYMENT" && (
               <div className="mt-4 px-4 py-3 bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs rounded-xl leading-relaxed">
                 {claimHint}
               </div>
