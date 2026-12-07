@@ -721,3 +721,33 @@ export function getOnrampOrder(id: string): Promise<{
 export function claimOnrampOrder(id: string, sessionId: string): Promise<{ order: OnrampOrder }> {
   return authedFetch(`/onramp/orders/${id}/claim`, { method: "POST", body: JSON.stringify({ sessionId }) });
 }
+
+/**
+ * paidFrom and bankSessionId are null for an order a fallback provider
+ * filled (no bank details to show, no provider to name — see
+ * OnrampPayTo's own comment). Only valid for a CREDITED order; any other
+ * state returns a 400.
+ */
+export type OnrampReceipt = {
+  reference:         string;
+  amountBought:      string;
+  feeAmount:         string;
+  tokenSymbol:        string;
+  chain:             string;
+  nairaPaid:         string;
+  rate:              string;
+  wallet:            string;
+  paidFrom: {
+    accountName:          string;
+    bankName:             string;
+    accountNumberMasked:  string;
+  } | null;
+  bankSessionId:     string | null;
+  status:            OnrampOrderState;
+  createdAt:         string;
+  creditedAt:        string | null;
+};
+
+export function getOnrampOrderReceipt(id: string): Promise<{ receipt: OnrampReceipt }> {
+  return authedFetch(`/onramp/orders/${id}/receipt`);
+}

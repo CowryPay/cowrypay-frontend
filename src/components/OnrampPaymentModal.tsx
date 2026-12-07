@@ -1,8 +1,11 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { claimOnrampOrder, getOnrampOrder, type OnrampOrder, type OnrampPayTo } from "@/lib/backendApi";
 import { formatFiat, formatToken } from "@/lib/currency";
 import { getErrorMessage } from "@/lib/errors";
+import { OnrampReceiptModal } from "./OnrampReceiptModal";
+
+const TERMINAL_STATES = new Set<OnrampOrder["state"]>(["CREDITED", "EXPIRED", "CANCELLED"]);
 
 const CARD_BG = "#141414";
 const POLL_INTERVAL_MS = 5000;
@@ -49,6 +52,21 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
   const [sessionId, setSessionId] = useState("");
   const [claiming, setClaiming] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
+  const [showReceipt, setShowReceipt] = useState(false);
+  /**
+   * The backend returns the same "You bought ..." message on every poll
+   * once CREDITED — capture it only the first time so re-renders (or one
+   * more poll slipping in before the effect notices) don't show it twice.
+   */
+  const [creditedMessage, setCreditedMessage] = useState<string | null>(null);
+  const shownCreditRef = useRef(false);
+
+  const captureCreditedMessage = (res: { order: OnrampOrder; message?: string }) => {
+    if (res.order.state === "CREDITED" && !shownCreditRef.current) {
+      shownCreditRef.current = true;
+      setCreditedMessage(res.message ?? null);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -61,8 +79,9 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
         setOrder(res.order);
         if (res.payTo) setPayTo(res.payTo);
         setClaimHint(res.claimHint ?? null);
+        captureCreditedMessage(res);
 
-        if (res.order.state !== "AWAITING_PAYMENT") return;
+        if (TERMINAL_STATES.has(res.order.state)) return;
         const overBy = Date.now() - new Date(res.order.expiresAt).getTime();
         if (overBy > POLL_GRACE_MS) return;
         timer = setTimeout(poll, POLL_INTERVAL_MS);
@@ -76,6 +95,7 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialOrder.id]);
 
   // Ticks the countdown every second while awaiting payment — the order
@@ -104,6 +124,7 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
       setOrder(res.order);
       if (res.payTo) setPayTo(res.payTo);
       setClaimHint(res.claimHint ?? null);
+      captureCreditedMessage(res);
     } catch {
       // The regular poll keeps retrying in the background — this was just
       // an eager check, so a failure here isn't worth surfacing.
@@ -119,6 +140,7 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
     try {
       const { order: claimed } = await claimOnrampOrder(order.id, trimmed);
       setOrder(claimed);
+      captureCreditedMessage({ order: claimed });
     } catch (e) {
       setClaimError(getErrorMessage(e, "Couldn't check that Session ID"));
     } finally {
@@ -128,6 +150,7 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
 
   const countdown = timeLeft(order.expiresAt);
   const isCredited = order.state === "CREDITED";
+  const isConfirming = order.state === "PAID";
   const isDone = order.state === "EXPIRED" || order.state === "CANCELLED";
 
   return (
@@ -182,6 +205,10 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
                         <path d="M18.3 5.71L12 12.01l-6.3-6.3-1.42 1.42 6.3 6.3-6.3 6.3 1.42 1.42 6.3-6.3 6.3 6.3 1.42-1.42-6.3-6.3 6.3-6.3z" />
                       </svg>
                     </div>
+                  ) : isConfirming ? (
+                    <div className="w-[52px] h-[52px] rounded-full bg-amber-500/10 border-[1.5px] border-amber-500/30 flex items-center justify-center mb-3.5">
+                      <span className="w-5 h-5 border-2 border-amber-400 border-t-transparent rounded-full animate-spin" />
+                    </div>
                   ) : null}
 
                   <p className="text-3xl font-extrabold text-white mb-0.5 tracking-tight">
@@ -189,10 +216,12 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
                   </p>
                   <p className="text-xs text-cowry-muted">
                     {isCredited
-                      ? `${formatToken(order.amount)} ${order.tokenSymbol} on ${capitalize(order.chain)} is in your balance`
-                      : isDone
-                        ? "This order expired — no payment was received"
-                        : `For ${formatToken(order.amount)} ${order.tokenSymbol} on ${capitalize(order.chain)}`}
+                      ? (creditedMessage ?? `You bought ${formatToken(order.amount)} ${order.tokenSymbol}`)
+                      : isConfirming
+                        ? "Payment received — crediting your balance now"
+                        : isDone
+                          ? "This order expired — no payment was received"
+                          : `For ${formatToken(order.amount)} ${order.tokenSymbol} on ${capitalize(order.chain)}`}
                   </p>
                   {order.state === "AWAITING_PAYMENT" && (
                     <p className={`text-xs mt-2 font-semibold ${countdown.expired ? "text-amber-400" : "text-cowry-muted"}`}>
@@ -202,7 +231,19 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
                 </div>
               </div>
 
-              {!isCredited && !isDone && (
+              {isConfirming && (
+                <>
+                  <div className="mx-[18px] border-t-[1.5px] border-dashed border-[#2E2E2E]" />
+                  <div className="px-6 py-6 text-center">
+                    <p className="text-xs text-cowry-muted leading-relaxed">
+                      We've got your payment — crediting {formatToken(order.amount)} {order.tokenSymbol} to your
+                      balance now. This updates automatically, no need to do anything else.
+                    </p>
+                  </div>
+                </>
+              )}
+
+              {!isCredited && !isDone && !isConfirming && (
                 <>
                   <div className="mx-[18px] border-t-[1.5px] border-dashed border-[#2E2E2E]" />
 
@@ -299,16 +340,26 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
               </button>
             )}
             {isCredited && (
-              <button
-                onClick={onClose}
-                className="w-full mt-6 bg-cowry-green text-black text-sm font-bold py-3 rounded-full active:scale-95 transition-all"
-              >
-                Done
-              </button>
+              <div className="flex gap-3 mt-6">
+                <button
+                  onClick={() => setShowReceipt(true)}
+                  className="flex-1 bg-transparent border border-cowry-green/60 text-white text-sm font-semibold py-3 rounded-full hover:border-cowry-green transition-all"
+                >
+                  View Receipt
+                </button>
+                <button
+                  onClick={onClose}
+                  className="flex-1 bg-cowry-green text-black text-sm font-bold py-3 rounded-full active:scale-95 transition-all"
+                >
+                  Done
+                </button>
+              </div>
             )}
           </div>
         </div>
       </div>
+
+      {showReceipt && <OnrampReceiptModal orderId={order.id} onClose={() => setShowReceipt(false)} />}
     </div>
   );
 }
