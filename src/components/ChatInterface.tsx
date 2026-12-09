@@ -56,7 +56,7 @@ export function ChatInterface() {
   const [depositInitialChain, setDepositInitialChain] = useState<string | null>(null);
 
   const {
-    messages, loading, txLoading, send, stop, confirm, cancel, signAndSend, addBotMessage, bottomRef,
+    messages, loading, txLoading, send, stop, confirm, confirmOnrampExternal, cancel, signAndSend, addBotMessage, bottomRef,
     pinVerifyOpen, closePinVerify, onPinVerified, activeSendReference,
     receiptSendId, receiptSendInit, closeReceipt,
     activeWithdrawalReference, receiptWithdrawalId, closeWithdrawalReceipt,
@@ -251,6 +251,7 @@ export function ChatInterface() {
             key={msg.id}
             message={msg}
             onConfirm={confirm}
+            onConfirmOnrampExternal={confirmOnrampExternal}
             onCancel={cancel}
             onSign={(r) => handleSign(r as Extract<Message["response"], { type: "tx_ready" }>)}
             onApprove={(txs, symbol) =>

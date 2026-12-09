@@ -667,6 +667,36 @@ export function initiateStellarInternalTransfer(input: {
 
 // ── On-ramp (buy crypto by paying naira into our account) ──────────────────
 
+/**
+ * Live quote, used before creating an order — in particular to price an
+ * external destination's network fee, which isn't something the frontend
+ * can compute itself (chain/congestion-dependent) the way the CowryPay-
+ * wallet case's fee is. `amount` in the request is what the user wants to
+ * receive (destinationAmount on the response), never the fee-inclusive
+ * total. destinationAmount/networkFee are null for a cowrypay quote.
+ */
+export function getOnrampQuote(input: {
+  chain:      string;
+  token:      string;
+  amount:     string;
+  deliverTo?: "cowrypay" | "external";
+}): Promise<{
+  chain:              string;
+  tokenSymbol:        string;
+  amount:             string;
+  feeAmount:          string;
+  rate:               string;
+  nairaAmount:        string;
+  inventoryAvailable: boolean;
+  deliverTo:          "cowrypay" | "external";
+  destinationAmount:  string | null;
+  networkFee:         string | null;
+}> {
+  const params = new URLSearchParams({ chain: input.chain, token: input.token, amount: input.amount });
+  if (input.deliverTo) params.set("deliverTo", input.deliverTo);
+  return authedFetch(`/onramp/quote?${params.toString()}`);
+}
+
 export type OnrampOrderState = "AWAITING_PAYMENT" | "PAID" | "CREDITED" | "EXPIRED" | "CANCELLED";
 
 /** Who and where to pay — a fixed CowryPay sub-account, or (when a fallback provider filled the order) that provider's own account. */

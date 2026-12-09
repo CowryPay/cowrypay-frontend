@@ -148,6 +148,8 @@ export type ChatResponse =
       type: "onramp_quote";
       preview: string;
       amount: string;
+      /** Same quantity as `amount`, unformatted — what a live re-quote (for switching to an external wallet) must send as its own `amount` param. */
+      rawAmount: string;
       feeAmount: string;
       tokenSymbol: string;
       chain: string;

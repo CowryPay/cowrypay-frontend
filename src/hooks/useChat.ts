@@ -398,6 +398,7 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
         type: "onramp_quote",
         preview: obPreview,
         amount: obAmount,
+        rawAmount: pendingOnramp.amount,
         feeAmount: obFee,
         tokenSymbol: pendingOnramp.tokenSymbol,
         chain: pendingOnramp.chain,
@@ -594,6 +595,27 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
     }
     setPinVerifyOpen(true);
   }, [user, addMessage, submitOnramp]);
+
+  /**
+   * Called when the user picks "Another wallet" right on the on-ramp quote
+   * card and confirms — the chat draft itself resolved to a CowryPay-wallet
+   * purchase (destination null), so OnrampQuoteCard did its own live
+   * GET /onramp/quote re-fetch for the real network fee and hands back a
+   * fully-formed external draft here, replacing the original one. Always
+   * needs a PIN (same reasoning as the external branch in confirm()).
+   */
+  const confirmOnrampExternal = useCallback((draft: OnrampDraft) => {
+    if (!pendingOnrampRef.current) return; // stale card, already confirmed/cancelled elsewhere
+    pendingOnrampRef.current = draft;
+    if (!user?.pinSet) {
+      addMessage({
+        role: "bot",
+        text: "You'll need to set a transaction PIN before sending money. Tap the ⚙️ Settings icon (top right) → Security & Privacy → Set PIN, then come back and try again.",
+      });
+      return;
+    }
+    setPinVerifyOpen(true);
+  }, [user, addMessage]);
 
   /** Called when user taps Cancel on the send (or withdrawal) quote card. */
   const cancel = useCallback(() => {
@@ -972,6 +994,7 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
     send,
     stop,
     confirm,
+    confirmOnrampExternal,
     cancel,
     signAndSend,
     addBotMessage,

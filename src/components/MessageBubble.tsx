@@ -1,5 +1,6 @@
 "use client";
 import type { Message } from "@/lib/types";
+import type { OnrampDraft } from "@/lib/backendApi";
 import { linkify } from "@/lib/linkify";
 import { TransactionCard } from "./TransactionCard";
 import { TxHistoryCard } from "./TxHistoryCard";
@@ -15,6 +16,8 @@ interface Props {
   message:    Message;
   /** memo is only ever passed by CryptoWithdrawalQuoteCard — every other card calls this with no argument. */
   onConfirm:  (memo?: string) => void;
+  /** Called instead of onConfirm when the user picked "Another wallet" right on the on-ramp quote card — see OnrampQuoteCard's own comment. */
+  onConfirmOnrampExternal: (draft: OnrampDraft) => void;
   onCancel:   () => void;
   onSign:     (r: Message["response"] & { type: "tx_ready" }) => void;
   onApprove?: (
@@ -38,7 +41,7 @@ interface Props {
 }
 
 export function MessageBubble({
-  message, onConfirm, onCancel, onSign, onApprove, onViewAllTxHistory, txLoading,
+  message, onConfirm, onConfirmOnrampExternal, onCancel, onSign, onApprove, onViewAllTxHistory, txLoading,
   activeQuoteReference, activeWithdrawalReference, activeCrossChainSendReference, activeInternalTransferReference, activeOnrampReference, sendPending,
 }: Props) {
   const isUser = message.role === "user";
@@ -137,6 +140,7 @@ export function MessageBubble({
           <OnrampQuoteCard
             description={message.text}
             amount={r.amount}
+            rawAmount={r.rawAmount}
             feeAmount={r.feeAmount}
             tokenSymbol={r.tokenSymbol}
             chain={r.chain}
@@ -144,6 +148,7 @@ export function MessageBubble({
             destination={r.destination}
             disabled={r.reference !== activeOnrampReference || sendPending}
             onConfirm={onConfirm}
+            onConfirmExternal={onConfirmOnrampExternal}
             onCancel={onCancel}
           />
         )}
