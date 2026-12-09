@@ -137,9 +137,11 @@ export function MessageBubble({
           <OnrampQuoteCard
             description={message.text}
             amount={r.amount}
+            feeAmount={r.feeAmount}
             tokenSymbol={r.tokenSymbol}
             chain={r.chain}
             nairaAmount={r.nairaAmount}
+            destination={r.destination}
             disabled={r.reference !== activeOnrampReference || sendPending}
             onConfirm={onConfirm}
             onCancel={onCancel}

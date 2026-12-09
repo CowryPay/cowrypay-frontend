@@ -359,11 +359,17 @@ export type InternalTransferDraft = {
 
 /**
  * A chat-resolved "buy crypto with naira" quote awaiting user confirm.
- * Unlike every other draft here, confirming this needs NO PIN — the user
- * is paying INTO their own balance from their own bank account, nothing
- * of theirs moves out, so there's nothing for a PIN to protect. Confirm
- * calls createOnrampOrder directly with these fields, which returns the
- * account to actually pay into.
+ * When `destination` is null (buying into the CowryPay wallet), confirming
+ * needs NO PIN — the user is paying INTO their own balance from their own
+ * bank account, nothing of theirs moves out, so there's nothing for a PIN
+ * to protect. When `destination` is set (buying straight to an external
+ * wallet), the purchased crypto does leave CowryPay afterwards, so this one
+ * DOES need a PIN, same as a withdrawal.
+ *
+ * `amount` is always the total bought. For an external destination that
+ * includes the network fee — `destination.amount` (not `amount`) is what
+ * actually arrives at the wallet, and is what createOnrampOrder must be
+ * called with; sending `amount` instead would buy the network fee twice.
  */
 export type OnrampDraft = {
   chain:       string;
@@ -372,6 +378,12 @@ export type OnrampDraft = {
   feeAmount:   string;
   rate:        string;
   nairaAmount: string;
+  destination?: {
+    address:    string;
+    memo:       string | null;
+    amount:     string;
+    networkFee: string;
+  } | null;
 };
 
 /**
@@ -664,11 +676,29 @@ export type OnrampPayTo = {
   accountName:   string;
 };
 
+/** Where the bought crypto actually ends up — the CowryPay wallet (default) or straight to an external address. */
+export type OnrampDestination =
+  | { type: "cowrypay" }
+  | { type: "external"; address: string; memo: string | null; amount: string };
+
+/**
+ * Only set for an external destination — tracks the withdrawal CowryPay
+ * sends out on the user's behalf once their naira payment is credited. A
+ * failed delivery is never lost money: the bought crypto lands in the
+ * user's CowryPay balance instead, and they get an email.
+ */
+export type OnrampDelivery = {
+  status:          "PENDING" | "SENDING" | "SENT" | "FAILED";
+  withdrawalState: "PENDING" | "BROADCAST" | "CONFIRMED" | "FAILED" | null;
+  txHash:          string | null;
+};
+
 export type OnrampOrder = {
   id:          string;
   state:       OnrampOrderState;
   chain:       string;
   tokenSymbol: string;
+  /** Total bought, including the network fee when destination is external — see OnrampDraft's own comment. */
   amount:      string;
   feeAmount:   string;
   rate:        string;
@@ -678,17 +708,25 @@ export type OnrampOrder = {
   expiresAt:   string;
   creditedAt:  string | null;
   createdAt:   string;
+  destination: OnrampDestination;
+  /** Null for a CowryPay-wallet order — nothing to deliver, it's already in the balance once CREDITED. */
+  delivery:    OnrampDelivery | null;
 };
 
 /**
  * Creates the order (replacing any unpaid one the user already had) and
- * returns exactly where and how much to pay. No PIN — see OnrampDraft's
- * own comment on why.
+ * returns exactly where and how much to pay. `pin` is required whenever
+ * `destination.type` is "external" (a 400 otherwise) — this is the one
+ * case where buying crypto needs a PIN, since it leaves CowryPay right
+ * after. Leave `destination`/`pin` out (or send `{ type: "cowrypay" }`)
+ * for the no-PIN CowryPay-wallet purchase — see OnrampDraft's own comment.
  */
 export function createOnrampOrder(input: {
-  chain:  string;
-  token:  string;
-  amount: string;
+  chain:       string;
+  token:       string;
+  amount:      string;
+  destination?: { type: "external"; address: string; memo?: string } | { type: "cowrypay" };
+  pin?:         string;
 }): Promise<{ order: OnrampOrder; payTo: OnrampPayTo; message: string }> {
   return authedFetch("/onramp/orders", { method: "POST", body: JSON.stringify(input) });
 }
@@ -736,6 +774,7 @@ export type OnrampReceipt = {
   chain:             string;
   nairaPaid:         string;
   rate:              string;
+  /** A shortened address (e.g. "0xAbC1…89ef") for an external-wallet order, or "CowryPay wallet" otherwise. */
   wallet:            string;
   paidFrom: {
     accountName:          string;
@@ -746,6 +785,13 @@ export type OnrampReceipt = {
   status:            OnrampOrderState;
   createdAt:         string;
   creditedAt:        string | null;
+  /** Set only for an external-wallet order — see OnrampDelivery's own comment. */
+  delivery: {
+    amount:          string;
+    status:          "PENDING" | "SENDING" | "SENT" | "FAILED";
+    withdrawalState: "PENDING" | "BROADCAST" | "CONFIRMED" | "FAILED" | null;
+    txHash:          string | null;
+  } | null;
 };
 
 export function getOnrampOrderReceipt(id: string): Promise<{ receipt: OnrampReceipt }> {

@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { getOnrampOrderReceipt, type OnrampReceipt } from "@/lib/backendApi";
 import { formatFiat, formatToken } from "@/lib/currency";
 import { getErrorMessage } from "@/lib/errors";
+import { explorerUrlFor } from "@/lib/explorer";
 
 const CARD_BG = "#141414";
 
@@ -127,6 +128,9 @@ export function OnrampReceiptModal({ orderId, onClose }: Props) {
                     <Row label="YOU PAID" value={formatFiat(receipt.nairaPaid, "NGN")} />
                     <Row label="RATE" value={`${formatFiat(receipt.rate, "NGN")} per ${receipt.tokenSymbol}`} />
                     <Row label="SENT TO" value={receipt.wallet} />
+                    {receipt.delivery && (
+                      <Row label="RECEIVED" value={`${formatToken(receipt.delivery.amount)} ${receipt.tokenSymbol}`} />
+                    )}
                     {receipt.paidFrom && (
                       <Row
                         label="PAID FROM"
@@ -168,6 +172,17 @@ export function OnrampReceiptModal({ orderId, onClose }: Props) {
                   </svg>
                   <span className="text-[11px] text-[#585858]">Secured by CowryPay</span>
                 </div>
+
+                {receipt.delivery?.txHash && explorerUrlFor(receipt.chain, receipt.delivery.txHash) && (
+                  <a
+                    href={explorerUrlFor(receipt.chain, receipt.delivery.txHash)!}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="block text-center text-xs text-cowry-green hover:text-cowry-mint font-medium pb-4"
+                  >
+                    View on-chain transaction ↗
+                  </a>
+                )}
               </div>
             )}
           </div>

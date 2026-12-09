@@ -148,9 +148,17 @@ export type ChatResponse =
       type: "onramp_quote";
       preview: string;
       amount: string;
+      feeAmount: string;
       tokenSymbol: string;
       chain: string;
       nairaAmount: string;
+      /** Set only when buying straight to an external wallet — see OnrampDraft's own comment on why this one needs a PIN. */
+      destination?: {
+        address: string;
+        memo: string | null;
+        amount: string;
+        networkFee: string;
+      } | null;
       /** Identifies which specific draft this card represents — lets the UI tell a stale card (from earlier in the chat) apart from the one currently actionable. */
       reference: string;
     };

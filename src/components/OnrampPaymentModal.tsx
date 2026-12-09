@@ -3,9 +3,23 @@ import { useEffect, useRef, useState } from "react";
 import { claimOnrampOrder, getOnrampOrder, type OnrampOrder, type OnrampPayTo } from "@/lib/backendApi";
 import { formatFiat, formatToken } from "@/lib/currency";
 import { getErrorMessage } from "@/lib/errors";
+import { explorerUrlFor } from "@/lib/explorer";
 import { OnrampReceiptModal } from "./OnrampReceiptModal";
 
-const TERMINAL_STATES = new Set<OnrampOrder["state"]>(["CREDITED", "EXPIRED", "CANCELLED"]);
+/**
+ * CREDITED only stops polling once delivery (for an external destination)
+ * has nothing left to resolve — a CowryPay-wallet order has no delivery to
+ * wait on, so it's final the instant it's credited (see isDeliveryFinal).
+ */
+function isDeliveryFinal(delivery: OnrampOrder["delivery"]): boolean {
+  if (!delivery) return true;
+  if (delivery.status === "FAILED") return true;
+  return delivery.status === "SENT" && delivery.withdrawalState === "CONFIRMED";
+}
+
+function shortenAddress(address: string): string {
+  return `${address.slice(0, 6)}…${address.slice(-4)}`;
+}
 
 const CARD_BG = "#141414";
 const POLL_INTERVAL_MS = 5000;
@@ -81,9 +95,17 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
         setClaimHint(res.claimHint ?? null);
         captureCreditedMessage(res);
 
-        if (TERMINAL_STATES.has(res.order.state)) return;
-        const overBy = Date.now() - new Date(res.order.expiresAt).getTime();
-        if (overBy > POLL_GRACE_MS) return;
+        if (res.order.state === "EXPIRED" || res.order.state === "CANCELLED") return;
+        if (res.order.state === "CREDITED") {
+          // The expiresAt grace window below is about giving up waiting for
+          // payment — meaningless once the order is already credited, often
+          // well past that deadline. Delivery (for an external destination)
+          // is the only thing left to resolve here.
+          if (isDeliveryFinal(res.order.delivery)) return;
+        } else {
+          const overBy = Date.now() - new Date(res.order.expiresAt).getTime();
+          if (overBy > POLL_GRACE_MS) return;
+        }
         timer = setTimeout(poll, POLL_INTERVAL_MS);
       } catch (e) {
         if (!cancelled) setError(getErrorMessage(e, "Couldn't check this order's status"));
@@ -239,6 +261,43 @@ export function OnrampPaymentModal({ order: initialOrder, payTo: initialPayTo, o
                       We've got your payment — crediting {formatToken(order.amount)} {order.tokenSymbol} to your
                       balance now. This updates automatically, no need to do anything else.
                     </p>
+                  </div>
+                </>
+              )}
+
+              {isCredited && order.destination.type === "external" && order.delivery && (
+                <>
+                  <div className="mx-[18px] border-t-[1.5px] border-dashed border-[#2E2E2E]" />
+                  <div className="px-6 py-6 text-center">
+                    {order.delivery.status === "FAILED" ? (
+                      <p className="text-xs text-red-400 leading-relaxed">
+                        Couldn't deliver — the {order.tokenSymbol} is in your CowryPay wallet instead.
+                      </p>
+                    ) : order.delivery.status === "SENT" && order.delivery.withdrawalState === "CONFIRMED" ? (
+                      <p className="text-sm text-cowry-green font-semibold">
+                        ✅ Delivered to {shortenAddress(order.destination.address)}
+                      </p>
+                    ) : order.delivery.status === "SENT" ? (
+                      <div className="flex items-center justify-center gap-2 text-sm text-cowry-muted">
+                        <span className="w-4 h-4 border-2 border-cowry-green border-t-transparent rounded-full animate-spin" />
+                        On its way…
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-center gap-2 text-sm text-cowry-muted">
+                        <span className="w-4 h-4 border-2 border-cowry-green border-t-transparent rounded-full animate-spin" />
+                        Payment received, sending to your wallet…
+                      </div>
+                    )}
+                    {order.delivery.txHash && explorerUrlFor(order.chain, order.delivery.txHash) && (
+                      <a
+                        href={explorerUrlFor(order.chain, order.delivery.txHash)!}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="block mt-2 text-xs text-cowry-green hover:text-cowry-mint font-medium"
+                      >
+                        View on-chain transaction ↗
+                      </a>
+                    )}
                   </div>
                 </>
               )}

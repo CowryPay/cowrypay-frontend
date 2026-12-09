@@ -373,21 +373,36 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
       const obAmount = formatToken(pendingOnramp.amount);
       const obFee = formatToken(pendingOnramp.feeAmount);
       const obNaira = formatFiat(pendingOnramp.nairaAmount, "NGN");
-      const obPreview = [
-        "💰 Buy Crypto",
-        `You get: ${obAmount} ${pendingOnramp.tokenSymbol} (${pendingOnramp.chain})`,
-        `You pay: ${obNaira}`,
-        `Rate: 1 ${pendingOnramp.tokenSymbol} ≈ ${formatFiat(pendingOnramp.rate, "NGN")}, fee ${obFee} ${pendingOnramp.tokenSymbol} included`,
-        "",
-        "Reply confirm to get the account to pay into, or cancel to abort.",
-      ].join("\n");
+      const destination = pendingOnramp.destination ?? null;
+      const obPreview = destination
+        ? [
+            "💰 Buy Crypto",
+            `You receive: ${formatToken(destination.amount)} ${pendingOnramp.tokenSymbol} (${pendingOnramp.chain})`,
+            `Network fee: ${formatToken(destination.networkFee)} ${pendingOnramp.tokenSymbol}`,
+            `Our fee: ${obFee} ${pendingOnramp.tokenSymbol}`,
+            `You pay: ${obNaira}`,
+            `Send to: ${destination.address}${destination.memo ? ` (memo: ${destination.memo})` : ""}`,
+            "",
+            "This needs your transaction PIN since the crypto leaves CowryPay right after.",
+            "Reply confirm to continue, or cancel to abort.",
+          ].join("\n")
+        : [
+            "💰 Buy Crypto",
+            `You get: ${obAmount} ${pendingOnramp.tokenSymbol} (${pendingOnramp.chain})`,
+            `You pay: ${obNaira}`,
+            `Rate: 1 ${pendingOnramp.tokenSymbol} ≈ ${formatFiat(pendingOnramp.rate, "NGN")}, fee ${obFee} ${pendingOnramp.tokenSymbol} included`,
+            "",
+            "Reply confirm to get the account to pay into, or cancel to abort.",
+          ].join("\n");
       return {
         type: "onramp_quote",
         preview: obPreview,
         amount: obAmount,
+        feeAmount: obFee,
         tokenSymbol: pendingOnramp.tokenSymbol,
         chain: pendingOnramp.chain,
         nairaAmount: obNaira,
+        destination,
         reference,
       };
     }
@@ -498,8 +513,10 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
   }, [resetSessionState]);
 
   /**
-   * On-ramp confirm needs no PIN (see OnrampDraft's own comment on why) —
-   * tapping Confirm calls this directly instead of opening VerifyPinModal.
+   * CowryPay-wallet on-ramp confirm needs no PIN (see OnrampDraft's own
+   * comment on why) — tapping Confirm calls this directly instead of
+   * opening VerifyPinModal. Never called for an external-destination draft
+   * — that one goes through the normal PIN flow in confirm()/onPinVerified.
    */
   const submitOnramp = useCallback(async () => {
     const draft = pendingOnrampRef.current;
@@ -543,9 +560,11 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
       !pendingInternalTransferRef.current &&
       !pendingOnrampRef.current
     ) return;
-    // No PIN for this one — the user is paying INTO their own balance,
-    // nothing of theirs moves out. Checked before every other branch below.
-    if (pendingOnrampRef.current) {
+    // No PIN for a CowryPay-wallet purchase — the user is paying INTO their
+    // own balance, nothing of theirs moves out. An external-destination
+    // draft DOES need one (the crypto leaves right after), so that one
+    // falls through to the normal PIN flow below instead.
+    if (pendingOnrampRef.current && !pendingOnrampRef.current.destination) {
       void submitOnramp();
       return;
     }
@@ -696,6 +715,40 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
           addMessage({
             role: "bot",
             text: `⚠️ Couldn't complete the withdrawal: ${e instanceof Error ? e.message : "unknown error"}`,
+          });
+        } finally {
+          setLoading(false);
+        }
+        return;
+      }
+
+      // Only reached for an external-destination on-ramp draft — the
+      // CowryPay-wallet one is submitted with no PIN via submitOnramp(),
+      // short-circuited earlier in confirm().
+      const onrampDraft = pendingOnrampRef.current;
+      if (onrampDraft?.destination) {
+        const destination = onrampDraft.destination;
+        setLoading(true);
+        try {
+          const { order, payTo, message } = await createOnrampOrder({
+            chain: onrampDraft.chain,
+            token: onrampDraft.tokenSymbol,
+            // The amount that should actually arrive, not the total bought
+            // (which includes the network fee) — see OnrampDraft's own
+            // comment on why.
+            amount: destination.amount,
+            destination: { type: "external", address: destination.address, memo: destination.memo ?? undefined },
+            pin,
+          });
+          pendingOnrampRef.current = null;
+          setActiveOnrampReference(null);
+          setOnrampOrder({ order, payTo });
+          addMessage({ role: "bot", text: message });
+        } catch (e) {
+          // The draft stays live (not cleared) so Confirm can be tapped again to retry.
+          addMessage({
+            role: "bot",
+            text: `⚠️ Couldn't create the order: ${e instanceof Error ? e.message : "unknown error"}`,
           });
         } finally {
           setLoading(false);
