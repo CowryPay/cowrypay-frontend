@@ -214,7 +214,7 @@ export function SettingsPanel({ onClose }: { onClose: () => void }) {
                         ? "Verification in progress"
                         : user?.kycStatus === "rejected"
                           ? "Last attempt didn't pass — you can retry"
-                          : "Required for some transactions"}
+                          : "Buying crypto needs this — verify to also remove your withdrawal limit"}
                   </p>
                 </div>
                 {user?.kycStatus !== "verified" && (

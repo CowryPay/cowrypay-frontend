@@ -19,6 +19,7 @@ import { CrossChainSendReceiptModal } from "./CrossChainSendReceiptModal";
 import { OnrampPaymentModal } from "./OnrampPaymentModal";
 import { AppLockScreen }      from "./AppLockScreen";
 import { DepositModal }       from "./DepositModal";
+import { KycModal }           from "./KycModal";
 import { hasLocalBiometricCredential } from "@/lib/biometric";
 import type { Message }       from "@/lib/types";
 
@@ -53,6 +54,7 @@ export function ChatInterface() {
   }, [authLoading, user, router]);
 
   const [showDeposit, setShowDeposit] = useState(false);
+  const [showKyc, setShowKyc] = useState(false);
   const [depositInitialChain, setDepositInitialChain] = useState<string | null>(null);
 
   const {
@@ -252,6 +254,7 @@ export function ChatInterface() {
             message={msg}
             onConfirm={confirm}
             onConfirmOnrampExternal={confirmOnrampExternal}
+            onVerifyIdentity={() => setShowKyc(true)}
             onCancel={cancel}
             onSign={(r) => handleSign(r as Extract<Message["response"], { type: "tx_ready" }>)}
             onApprove={(txs, symbol) =>
@@ -395,6 +398,10 @@ export function ChatInterface() {
 
       {showSettings && (
         <SettingsPanel onClose={() => setShowSettings(false)} />
+      )}
+
+      {showKyc && (
+        <KycModal onClose={() => setShowKyc(false)} />
       )}
 
       {pinVerifyOpen && (

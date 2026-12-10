@@ -11,6 +11,8 @@ import { InternalTransferQuoteCard } from "./InternalTransferQuoteCard";
 import { OnrampQuoteCard } from "./OnrampQuoteCard";
 import { DepositAddressCard } from "./DepositAddressCard";
 import { SendSuccessCard } from "./SendSuccessCard";
+import { KycLimitBanner } from "./KycLimitBanner";
+import { VerifyIdentityPrompt } from "./VerifyIdentityPrompt";
 
 interface Props {
   message:    Message;
@@ -18,6 +20,8 @@ interface Props {
   onConfirm:  (memo?: string) => void;
   /** Called instead of onConfirm when the user picked "Another wallet" right on the on-ramp quote card — see OnrampQuoteCard's own comment. */
   onConfirmOnrampExternal: (draft: OnrampDraft) => void;
+  /** Opens the KYC/Dojah verification flow — used by the KycLimitBanner and VerifyIdentityPrompt cards. */
+  onVerifyIdentity: () => void;
   onCancel:   () => void;
   onSign:     (r: Message["response"] & { type: "tx_ready" }) => void;
   onApprove?: (
@@ -41,7 +45,7 @@ interface Props {
 }
 
 export function MessageBubble({
-  message, onConfirm, onConfirmOnrampExternal, onCancel, onSign, onApprove, onViewAllTxHistory, txLoading,
+  message, onConfirm, onConfirmOnrampExternal, onVerifyIdentity, onCancel, onSign, onApprove, onViewAllTxHistory, txLoading,
   activeQuoteReference, activeWithdrawalReference, activeCrossChainSendReference, activeInternalTransferReference, activeOnrampReference, sendPending,
 }: Props) {
   const isUser = message.role === "user";
@@ -53,7 +57,7 @@ export function MessageBubble({
       <div className={`max-w-[82%] flex flex-col gap-1.5 ${isUser ? "items-end" : "items-start"}`}>
 
         {/* Bubble — remittance/withdrawal/cross-chain/on-ramp quotes fold this text into the card below instead */}
-        {r?.type !== "remittance_quote" && r?.type !== "crypto_withdrawal_quote" && r?.type !== "cross_chain_send_quote" && r?.type !== "internal_transfer_quote" && r?.type !== "onramp_quote" && r?.type !== "send_success" && (
+        {r?.type !== "remittance_quote" && r?.type !== "crypto_withdrawal_quote" && r?.type !== "cross_chain_send_quote" && r?.type !== "internal_transfer_quote" && r?.type !== "onramp_quote" && r?.type !== "send_success" && r?.type !== "verify_identity_prompt" && (
           <div
             className={`px-4 py-3 rounded-[22px] text-sm whitespace-pre-wrap break-words leading-relaxed ${
               isUser
@@ -155,53 +159,62 @@ export function MessageBubble({
 
         {/* Cross-border remittance quote */}
         {r?.type === "remittance_quote" && (
-          <RemittanceQuoteCard
-            description={message.text}
-            recipientLabel={r.recipientLabel}
-            sendAmount={r.sendAmount}
-            sendToken={r.sendToken}
-            receiveAmount={r.receiveAmount}
-            receiveCurrency={r.receiveCurrency}
-            rateLabel={r.rateLabel}
-            feeLabel={r.feeLabel}
-            chain={r.chain}
-            disabled={r.reference !== activeQuoteReference || sendPending}
-            onConfirm={onConfirm}
-            onCancel={onCancel}
-          />
+          <div className="w-full flex flex-col gap-2">
+            <KycLimitBanner limits={r.kycLimits} onVerify={onVerifyIdentity} />
+            <RemittanceQuoteCard
+              description={message.text}
+              recipientLabel={r.recipientLabel}
+              sendAmount={r.sendAmount}
+              sendToken={r.sendToken}
+              receiveAmount={r.receiveAmount}
+              receiveCurrency={r.receiveCurrency}
+              rateLabel={r.rateLabel}
+              feeLabel={r.feeLabel}
+              chain={r.chain}
+              disabled={r.reference !== activeQuoteReference || sendPending}
+              onConfirm={onConfirm}
+              onCancel={onCancel}
+            />
+          </div>
         )}
 
         {/* Crypto withdrawal quote awaiting confirm */}
         {r?.type === "crypto_withdrawal_quote" && (
-          <CryptoWithdrawalQuoteCard
-            description={message.text}
-            amount={r.amount}
-            feeAmount={r.feeAmount}
-            netAmount={r.netAmount}
-            tokenSymbol={r.tokenSymbol}
-            chain={r.chain}
-            toAddress={r.toAddress}
-            memo={r.memo}
-            disabled={r.reference !== activeWithdrawalReference || sendPending}
-            onConfirm={onConfirm}
-            onCancel={onCancel}
-          />
+          <div className="w-full flex flex-col gap-2">
+            <KycLimitBanner limits={r.kycLimits} onVerify={onVerifyIdentity} />
+            <CryptoWithdrawalQuoteCard
+              description={message.text}
+              amount={r.amount}
+              feeAmount={r.feeAmount}
+              netAmount={r.netAmount}
+              tokenSymbol={r.tokenSymbol}
+              chain={r.chain}
+              toAddress={r.toAddress}
+              memo={r.memo}
+              disabled={r.reference !== activeWithdrawalReference || sendPending}
+              onConfirm={onConfirm}
+              onCancel={onCancel}
+            />
+          </div>
         )}
 
         {/* Cross-chain send quote awaiting confirm */}
         {r?.type === "cross_chain_send_quote" && (
-          <CrossChainSendQuoteCard
-            description={message.text}
-            amount={r.amount}
-            tokenSymbol={r.tokenSymbol}
-            sourceChain={r.sourceChain}
-            destinationChain={r.destinationChain}
-            toAddress={r.toAddress}
-            feeAmount={r.feeAmount}
-            disabled={r.reference !== activeCrossChainSendReference || sendPending}
-            onConfirm={onConfirm}
-            onCancel={onCancel}
-          />
+          <div className="w-full flex flex-col gap-2">
+            <KycLimitBanner limits={r.kycLimits} onVerify={onVerifyIdentity} />
+            <CrossChainSendQuoteCard
+              description={message.text}
+              amount={r.amount}
+              tokenSymbol={r.tokenSymbol}
+              sourceChain={r.sourceChain}
+              destinationChain={r.destinationChain}
+              toAddress={r.toAddress}
+              feeAmount={r.feeAmount}
+              disabled={r.reference !== activeCrossChainSendReference || sendPending}
+              onConfirm={onConfirm}
+              onCancel={onCancel}
+            />
+          </div>
         )}
 
         {/* CowryPay-to-CowryPay transfer quote awaiting confirm */}
@@ -220,6 +233,11 @@ export function MessageBubble({
         {/* Cross-border remittance send success — branded confirmation */}
         {r?.type === "send_success" && (
           <SendSuccessCard orderId={r.orderId} message={r.message} />
+        )}
+
+        {/* A withdraw attempt hit its KYC-tier-0 limit — lets the user start verifying right here */}
+        {r?.type === "verify_identity_prompt" && (
+          <VerifyIdentityPrompt message={r.message} onVerify={onVerifyIdentity} />
         )}
 
         <span className="text-[11px] text-cowry-muted px-1">

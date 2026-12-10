@@ -9,6 +9,8 @@ export type PublicUser = {
   email: string | null;
   phone: string | null;
   kycStatus: KycStatus;
+  /** 0 = no KYC, withdrawals capped by a rolling $ limit (see KycLimits). 1 = fully verified, no limit. */
+  kycTier: 0 | 1;
   pinSet: boolean;
   biometricEnabled: boolean;
   passwordSet: boolean;
@@ -25,6 +27,25 @@ export type Wallet = {
   createdAt: string;
 };
 
+/**
+ * Thrown for any non-2xx response — a plain Error subclass, so every
+ * existing `e instanceof Error ? e.message : ...` call site still works
+ * unchanged. `code`/`remainingUsd` are only set when the backend sends
+ * them (e.g. a withdraw endpoint's 403 `withdrawal_limit`/
+ * `account_under_review` — see createOfframpSend's own comment); callers
+ * that care can check `e instanceof ApiError && e.code === "..."`.
+ */
+export class ApiError extends Error {
+  code?: string;
+  remainingUsd?: number;
+  constructor(message: string, code?: string, remainingUsd?: number) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+    this.remainingUsd = remainingUsd;
+  }
+}
+
 async function authedFetch<T>(path: string, init?: RequestInit): Promise<T> {
   const { data } = await supabase.auth.getSession();
   const token = data.session?.access_token;
@@ -39,8 +60,8 @@ async function authedFetch<T>(path: string, init?: RequestInit): Promise<T> {
     },
   });
   if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error ?? `${path} failed (${res.status})`);
+    const err = (await res.json().catch(() => ({}))) as { error?: string; code?: string; remainingUsd?: number };
+    throw new ApiError(err.error ?? `${path} failed (${res.status})`, err.code, err.remainingUsd);
   }
   return res.json() as Promise<T>;
 }
@@ -96,6 +117,26 @@ export function startKyc(
   country: string,
 ): Promise<{ providerReference: string; redirectUrl?: string; widgetId?: string }> {
   return authedFetch("/kyc/start", { method: "POST", body: JSON.stringify({ country }) });
+}
+
+/**
+ * How much a kycTier-0 user can still withdraw — the limit counts the full
+ * amount typed in, including our fee, not the net amount after fees.
+ * Windows are rolling (last 24h / last 30d), not calendar-aligned. A fully
+ * verified (tier 1) user gets every numeric field here null — show no
+ * limit UI for that case. `held: true` means an AML review has paused
+ * withdrawals entirely, independent of remainingUsd.
+ */
+export type KycLimits = {
+  tier: 0 | 1;
+  held: boolean;
+  daily: { limitUsd: number; usedUsd: number; remainingUsd: number } | null;
+  monthly: { limitUsd: number; usedUsd: number; remainingUsd: number } | null;
+  remainingUsd: number | null;
+};
+
+export function getKycLimits(): Promise<KycLimits> {
+  return authedFetch("/kyc/limits");
 }
 
 /**
@@ -457,6 +498,12 @@ export function setBiometricEnabled(enabled: boolean): Promise<{ ok: boolean }> 
  * When confirming a chat-resolved draft, pass `existingOrder` (the draft's
  * orderId/receiveAddress/rate/etc.) so the already-locked Paycrest order is
  * reused instead of creating a second one.
+ *
+ * No longer returns `kyc_required` — an unverified (kycTier 0) user can
+ * off-ramp up to their rolling $ limit now (see KycLimits). Past that limit
+ * this throws an ApiError with `code: "withdrawal_limit"` (`remainingUsd`
+ * set) instead, or `code: "account_under_review"` if an AML hold is on.
+ * initiateCryptoWithdrawal/initiateCrossChainSend share the same two codes.
  */
 export function createOfframpSend(input: {
   amount:        string;

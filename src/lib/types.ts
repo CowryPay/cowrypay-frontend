@@ -1,5 +1,7 @@
 // ── Agent API types (mirrors @cowry/agent-core/types.js) ─────────────────────
 
+import type { KycLimits } from "./backendApi";
+
 export type EncodedTxJson = {
   to: string;
   data: string;
@@ -79,6 +81,8 @@ export type ChatResponse =
       chain: string;
       /** Identifies which specific draft this card represents — lets the UI tell a stale card (from earlier in the chat) apart from the one currently actionable. */
       reference: string;
+      /** The user's rolling withdraw limit, fetched alongside this quote — undefined if that fetch failed (never blocks showing the quote over it). */
+      kycLimits?: KycLimits;
     }
   | {
       /**
@@ -100,6 +104,8 @@ export type ChatResponse =
       memo?: string;
       /** Identifies which specific draft this card represents — lets the UI tell a stale card (from earlier in the chat) apart from the one currently actionable. */
       reference: string;
+      /** The user's rolling withdraw limit, fetched alongside this quote — undefined if that fetch failed (never blocks showing the quote over it). */
+      kycLimits?: KycLimits;
     }
   | {
       /**
@@ -121,6 +127,8 @@ export type ChatResponse =
       feeAmount: string;
       /** Identifies which specific draft this card represents — lets the UI tell a stale card (from earlier in the chat) apart from the one currently actionable. */
       reference: string;
+      /** The user's rolling withdraw limit, fetched alongside this quote — undefined if that fetch failed (never blocks showing the quote over it). */
+      kycLimits?: KycLimits;
     }
   | {
       /**
@@ -163,6 +171,17 @@ export type ChatResponse =
       } | null;
       /** Identifies which specific draft this card represents — lets the UI tell a stale card (from earlier in the chat) apart from the one currently actionable. */
       reference: string;
+    }
+  | {
+      /**
+       * A withdraw (off-ramp send/crypto-withdrawal/cross-chain-send)
+       * attempt came back with a 403 `withdrawal_limit` — shown instead of
+       * a plain error message so the user can start verifying right from
+       * here instead of hunting for the Settings screen. Never shown for
+       * `account_under_review` — that one has no action to offer.
+       */
+      type: "verify_identity_prompt";
+      message: string;
     };
 
 /** A merged, display-ready entry from a send, deposit, crypto withdrawal, or cross-chain send — powers Transaction History. */

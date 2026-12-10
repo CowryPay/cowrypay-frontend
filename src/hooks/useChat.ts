@@ -10,6 +10,8 @@ import {
   initiateStellarInternalTransfer,
   createOnrampOrder,
   saveRecipient,
+  getKycLimits,
+  ApiError,
   type PublicUser,
   type RemittanceDraft,
   type CryptoWithdrawalDraft,
@@ -18,6 +20,7 @@ import {
   type OnrampDraft,
   type OnrampOrder,
   type OnrampPayTo,
+  type KycLimits,
   type Send,
 } from "@/lib/backendApi";
 import { formatFiat, formatToken } from "@/lib/currency";
@@ -65,6 +68,44 @@ async function recoverLostSend(reference: string): Promise<Send | null> {
     if (found) return found;
   }
   return null;
+}
+
+/**
+ * Fetched alongside every off-ramp/crypto-withdrawal/cross-chain-send quote
+ * (and again right after one succeeds) so the KycLimitBanner can show a
+ * kycTier-0 user their remaining rolling $ limit — purely informational,
+ * so a failure here never blocks showing the quote or the success message.
+ */
+async function fetchKycLimitsSafe(): Promise<KycLimits | undefined> {
+  try {
+    return await getKycLimits();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Only non-null for a kycTier-0 user with a numeric remaining limit — nothing worth saying once that's null (verified) or the fetch itself failed. */
+async function describeRemainingKycLimit(): Promise<string | null> {
+  const limits = await fetchKycLimitsSafe();
+  if (!limits || limits.tier !== 0 || limits.remainingUsd == null) return null;
+  return `💳 $${limits.remainingUsd.toLocaleString(undefined, { maximumFractionDigits: 2 })} left to withdraw in the last 24 hours.`;
+}
+
+/**
+ * Shared catch-handling for the three withdraw endpoints' new 403s —
+ * `withdrawal_limit` gets a Verify-identity prompt card instead of a plain
+ * error (the backend's own message already explains the limit),
+ * `account_under_review` gets the plain error with no button, anything
+ * else falls back to the generic wrapped message these calls used before.
+ */
+function withdrawErrorMessage(e: unknown, fallbackPrefix: string): Omit<Message, "id" | "timestamp"> {
+  if (e instanceof ApiError && e.code === "withdrawal_limit") {
+    return { role: "bot", text: e.message, response: { type: "verify_identity_prompt", message: e.message } };
+  }
+  if (e instanceof ApiError && e.code === "account_under_review") {
+    return { role: "bot", text: `⚠️ ${e.message}` };
+  }
+  return { role: "bot", text: `⚠️ ${fallbackPrefix}: ${e instanceof Error ? e.message : "unknown error"}` };
 }
 
 /** Clear server pending state after this long without a user message. */
@@ -262,6 +303,7 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
         destinationChain: pendingCrossChainSend.destinationChain,
         toAddress: pendingCrossChainSend.toAddress,
         reference,
+        kycLimits: await fetchKycLimitsSafe(),
       };
     }
     if (pendingCryptoWithdrawal) {
@@ -309,6 +351,7 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
         toAddress: pendingCryptoWithdrawal.toAddress,
         memo: pendingCryptoWithdrawal.memo,
         reference,
+        kycLimits: await fetchKycLimitsSafe(),
       };
     }
     if (pendingSend) {
@@ -356,6 +399,7 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
         feeLabel: `${feeAmount} ${sendToken}`,
         chain: pendingSend.chain,
         reference: pendingSend.reference,
+        kycLimits: await fetchKycLimitsSafe(),
       };
     }
     if (pendingOnramp) {
@@ -407,9 +451,11 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
         reference,
       };
     }
-    // Off-ramp/on-ramp refused for missing KYC — same "direct them how to
-    // fix it" treatment as the `!user.pinSet` check in confirm() below,
-    // just triggered server-side instead of client-side.
+    // On-ramp (buying crypto with naira) refused for missing KYC — that one
+    // still needs full verification, unlike off-ramp/crypto-withdrawal/
+    // cross-chain-send, which now only need it past a rolling $ limit (see
+    // KycLimits). Same "direct them how to fix it" treatment as the
+    // `!user.pinSet` check in confirm() below, just triggered server-side.
     if (requiredAction === "verify_identity") {
       return {
         type: "info",
@@ -572,20 +618,15 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
     if (memo !== undefined && pendingCryptoWithdrawalRef.current) {
       pendingCryptoWithdrawalRef.current = { ...pendingCryptoWithdrawalRef.current, memo: memo || undefined };
     }
-    // Off-ramp (bank send) only — crypto withdrawal/cross-chain/internal
-    // transfer still only need the PIN, per the backend's own KYC gate.
-    // Checked before the PIN (same order the backend checks in, and same
-    // reasoning: don't spend a PIN attempt on a send that can't go out).
-    // Normally caught earlier in chat itself (requiredAction above), this
-    // is the same defense-in-depth the backend's own initiateSend has, for
-    // a draft resolved while verified whose KYC status changed since.
-    if (pendingSendRef.current && user?.kycStatus !== "verified") {
-      addMessage({
-        role: "bot",
-        text: "You'll need to verify your identity before sending to a bank account. Tap the ⚙️ Settings icon (top right) → Security & Privacy → Identity Verification, then come back and try again.",
-      });
-      return;
-    }
+    // Off-ramp no longer requires full KYC — an unverified user can send to
+    // a bank account, crypto-withdraw, or cross-chain send, up to their
+    // kycTier-0 rolling limit (see KycLimits). The backend enforces that
+    // limit itself (a 403 withdrawal_limit/account_under_review at confirm
+    // time, handled in onPinVerified below) — this used to also gate here
+    // client-side, but that check is gone now that the backend's own gate
+    // for off-ramp is gone too. On-ramp (buying crypto with naira) is the
+    // one flow that still needs full KYC — that's still caught earlier in
+    // chat itself via requiredAction above.
     if (!user?.pinSet) {
       addMessage({
         role: "bot",
@@ -701,12 +742,11 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
             role: "bot",
             text: `✅ Cross-chain send submitted — ${formatToken(crossChainDraft.amount)} ${crossChainDraft.tokenSymbol} from ${crossChainDraft.sourceChain} to ${crossChainDraft.toAddress} on ${crossChainDraft.destinationChain}.`,
           });
+          const limitFollowup = await describeRemainingKycLimit();
+          if (limitFollowup) addMessage({ role: "bot", text: limitFollowup });
         } catch (e) {
           // The draft stays live (not cleared) so Confirm can be tapped again to retry.
-          addMessage({
-            role: "bot",
-            text: `⚠️ Couldn't complete the cross-chain send: ${e instanceof Error ? e.message : "unknown error"}`,
-          });
+          addMessage(withdrawErrorMessage(e, "Couldn't complete the cross-chain send"));
         } finally {
           setLoading(false);
         }
@@ -732,12 +772,11 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
             role: "bot",
             text: `✅ Withdrawal submitted — ${formatToken(withdrawalDraft.amount)} ${withdrawalDraft.tokenSymbol} to ${withdrawalDraft.toAddress} on ${withdrawalDraft.chain}${withdrawalDraft.memo ? ` (memo: ${withdrawalDraft.memo})` : ""}.`,
           });
+          const limitFollowup = await describeRemainingKycLimit();
+          if (limitFollowup) addMessage({ role: "bot", text: limitFollowup });
         } catch (e) {
           // The draft stays live (not cleared) so Confirm can be tapped again to retry.
-          addMessage({
-            role: "bot",
-            text: `⚠️ Couldn't complete the withdrawal: ${e instanceof Error ? e.message : "unknown error"}`,
-          });
+          addMessage(withdrawErrorMessage(e, "Couldn't complete the withdrawal"));
         } finally {
           setLoading(false);
         }
@@ -849,14 +888,13 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
         // payout before responding, so result.send is very often already
         // COMPLETE here.
         finishSend(result.send, result.message);
+        const limitFollowup = await describeRemainingKycLimit();
+        if (limitFollowup) addMessage({ role: "bot", text: limitFollowup });
       } catch (e) {
         if (!(e instanceof TypeError)) {
           // A real HTTP error (4xx/5xx) — the send never went out.
           // The quote/draft stays live so Confirm can be tapped again to retry.
-          addMessage({
-            role: "bot",
-            text: `⚠️ Couldn't complete the send: ${e instanceof Error ? e.message : "unknown error"}`,
-          });
+          addMessage(withdrawErrorMessage(e, "Couldn't complete the send"));
         } else {
           // fetch() itself threw — the request may still have reached the
           // backend and completed there. Never show a raw network error;
@@ -869,6 +907,8 @@ export function useChat(user: PublicUser | null, onDepositIntent?: (chain: strin
               recovered,
               `✅ Your send went through — ${formatToken(recovered.amountHuman)} ${recovered.tokenSymbol} to ${recovered.recipient.accountName}.`,
             );
+            const limitFollowup = await describeRemainingKycLimit();
+            if (limitFollowup) addMessage({ role: "bot", text: limitFollowup });
           } else {
             addMessage({
               role: "bot",
